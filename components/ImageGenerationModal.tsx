@@ -126,16 +126,16 @@ export const ImageGenerationModal: React.FC<ImageGenerationModalProps> = ({
           {/* Header */}
           <div className="p-4 sm:p-6 border-b border-zinc-800/40 flex items-center justify-between sticky top-0 bg-inherit/95 backdrop-blur-md z-10">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-amber-500/20 to-orange-500/20 border border-amber-500/30 flex items-center justify-center text-amber-500 shadow-sm">
-                <Sparkles size={20} className="animate-pulse" />
+              <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-500">
+                <Sparkles size={20} />
               </div>
               <div>
                 <div className="flex items-center gap-2">
                   <h2 className="text-base sm:text-lg font-bold tracking-tight">
                     {language === "tr" ? "Chat_CNR Görsel Stüdyosu" : "Chat_CNR Visual Studio"}
                   </h2>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/20 flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-ping" />
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/20 flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
                     Dahili Korteks
                   </span>
                 </div>
@@ -171,11 +171,9 @@ export const ImageGenerationModal: React.FC<ImageGenerationModalProps> = ({
                     : (language === "tr" ? "CNR Görsel Motoru Bağlantısı Kontrol Ediliyor..." : "Checking Visual Engine...")}
                 </span>
               </div>
-              {pictureAiStatus.keyMasked && (
-                <span className="font-mono text-[10px] opacity-75 bg-black/20 px-2 py-0.5 rounded-md">
-                  {pictureAiStatus.keyMasked}
-                </span>
-              )}
+              <span className="font-mono text-[10px] opacity-75 bg-black/20 px-2 py-0.5 rounded-md">
+                {language === "tr" ? "Ultra HD Hazır" : "Ultra HD Ready"}
+              </span>
             </div>
 
             {/* Prompt Input */}

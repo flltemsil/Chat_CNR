@@ -3,15 +3,12 @@ import {
   X,
   User,
   Mail,
-  Calendar,
   Clock,
   Crown,
   Activity,
   Bell,
-  Shield,
   Send,
   CheckCircle2,
-  AlertCircle
 } from 'lucide-react';
 import { UserProfile, Language } from '../types';
 import { notificationService } from '../services/notificationService';
@@ -35,6 +32,7 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
   language = 'tr',
 }) => {
   const t = translations[language] || translations.tr;
+  const isDark = theme === 'dark';
   const [isSendingNotif, setIsSendingNotif] = useState(false);
   const [notifMessage, setNotifMessage] = useState('');
   const [notifSentSuccess, setNotifSentSuccess] = useState(false);
@@ -50,7 +48,6 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
       ? user.todayVisits || 1
       : 0;
 
-  // Calculate online status (< 3 minutes)
   let isOnline = false;
   if (user.isOnline && user.lastActive) {
     const lastActiveTime = (user.lastActive as any).toDate
@@ -59,7 +56,6 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
     isOnline = Date.now() - lastActiveTime < 3 * 60 * 1000;
   }
 
-  // Format last active date
   const formatDateTime = (d: any) => {
     if (!d) return language === 'tr' ? 'Henüz kaydedilmedi' : 'Not recorded yet';
     const dateObj = d.toDate ? d.toDate() : new Date(d);
@@ -72,7 +68,6 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
     });
   };
 
-  // Recent 5 days visit history
   const recentDays = Array.from({ length: 5 }, (_, i) => {
     const dt = new Date();
     dt.setDate(dt.getDate() - i);
@@ -93,7 +88,7 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
     setIsSendingNotif(true);
     try {
       await notificationService.sendBroadcastNotification(
-        `Chat_CNR: ${user.name}`,
+        `CNR: ${user.name}`,
         notifMessage.trim(),
         'monthly',
         'dorukaliarslan20@gmail.com',
@@ -122,76 +117,66 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
   return (
     <div
       id="user-detail-modal-backdrop"
-      className="fixed inset-0 z-[220] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
+      className="fixed inset-0 z-[220] flex items-center justify-center p-3 sm:p-4 bg-black/70 backdrop-blur-md"
     >
       <div
         id="user-detail-modal-container"
-        className={`w-full max-w-lg max-h-[90vh] overflow-y-auto custom-scrollbar border rounded-3xl p-5 sm:p-7 shadow-2xl flex flex-col transition-all ${
-          theme === 'dark'
-            ? 'bg-[#121212] border-zinc-800 text-white'
-            : 'bg-white border-zinc-200 text-zinc-900'
+        className={`w-full max-w-lg max-h-[90vh] overflow-y-auto custom-scrollbar border rounded-3xl p-5 sm:p-6 shadow-2xl flex flex-col backdrop-blur-2xl ${
+          isDark
+            ? 'bg-[#10141f]/90 border-white/[0.09] text-white'
+            : 'bg-white/92 border-slate-200/90 text-slate-900'
         }`}
       >
         {/* Header */}
-        <div className="flex items-center justify-between pb-4 border-b border-zinc-800/40">
+        <div className={`flex items-center justify-between pb-4 border-b ${isDark ? 'border-white/[0.07]' : 'border-slate-200/80'}`}>
           <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-blue-500/10 text-blue-400">
-              <User size={20} />
+            <div className="p-2 rounded-xl bg-blue-500/12 text-blue-500">
+              <User size={18} />
             </div>
             <div>
-              <h2 className="text-lg font-bold">
-                {language === 'tr' ? 'Kullanıcı Profili & İstatistikleri' : 'User Profile & Statistics'}
+              <h2 className="text-base font-bold">
+                {language === 'tr' ? 'Kullanıcı Profili ve İstatistikler' : 'User Profile & Statistics'}
               </h2>
-              <p className="text-xs text-zinc-500">ID: {user.uid.slice(0, 10)}...</p>
+              <p className="text-xs text-zinc-500 font-mono">ID: {user.uid.slice(0, 10)}...</p>
             </div>
           </div>
           <button
             id="user-detail-close-btn"
             onClick={onClose}
-            className={`p-2 rounded-xl transition-all ${
-              theme === 'dark'
-                ? 'text-zinc-400 hover:bg-zinc-800 hover:text-white'
-                : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900'
+            className={`p-2 rounded-xl transition-colors ${
+              isDark
+                ? 'text-zinc-400 hover:bg-white/[0.06] hover:text-white'
+                : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
-            <X size={20} />
+            <X size={18} />
           </button>
         </div>
 
         {/* User Identity Card */}
         <div className="py-5 flex flex-col sm:flex-row items-center sm:items-start gap-4">
           <div className="relative">
-            <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-white font-black text-2xl shadow-lg shadow-blue-500/20">
+            <div className="w-14 h-14 rounded-2xl bg-blue-600 flex items-center justify-center text-white font-bold text-xl">
               {user.name ? user.name[0].toUpperCase() : 'U'}
             </div>
             <span
-              className={`absolute -bottom-1 -right-1 w-4 h-4 rounded-full border-2 ${
-                theme === 'dark' ? 'border-[#121212]' : 'border-white'
-              } ${isOnline ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.8)]' : 'bg-zinc-500'}`}
+              className={`absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full border-2 ${
+                isDark ? 'border-[#10141f]' : 'border-white'
+              } ${isOnline ? 'bg-emerald-500' : 'bg-zinc-500'}`}
               title={isOnline ? (language === 'tr' ? 'Çevrimiçi' : 'Online') : (language === 'tr' ? 'Çevrimdışı' : 'Offline')}
             />
           </div>
 
           <div className="flex-1 text-center sm:text-left space-y-1">
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
-              <h3 className="text-xl font-bold">{user.name}</h3>
-              {user.role === 'admin' ? (
-                <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-amber-500 text-black">
-                  {t.adminKurucu}
-                </span>
-              ) : (
-                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-400">
-                  {t.adminMember}
-                </span>
-              )}
-              {user.isPro && (
-                <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center gap-1">
-                  <Crown size={11} /> PRO
-                </span>
-              )}
+              <h3 className="text-lg font-bold">{user.name}</h3>
+              <span className={`text-xs font-medium ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}>
+                · {user.role === 'admin' ? t.adminKurucu : t.adminMember}
+                {user.isPro ? ' · CNR PRO' : ''}
+              </span>
             </div>
 
-            <p className="text-xs text-zinc-400 flex items-center justify-center sm:justify-start gap-1.5">
+            <p className={`text-xs flex items-center justify-center sm:justify-start gap-1.5 ${isDark ? 'text-zinc-400' : 'text-slate-600'}`}>
               <Mail size={13} className="text-zinc-500" />
               <span>{user.email || (language === 'tr' ? 'E-posta bulunmuyor' : 'No email available')}</span>
             </p>
@@ -205,49 +190,38 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
           </div>
         </div>
 
-        {/* PRIMARY HIGHLIGHT: Today's Visits Stat Card */}
+        {/* Today's Visits Stat Card */}
         <div
           className={`p-4 rounded-2xl border mb-4 ${
-            theme === 'dark'
-              ? 'bg-gradient-to-r from-blue-950/30 via-zinc-900 to-indigo-950/30 border-blue-500/30'
-              : 'bg-gradient-to-r from-blue-50 to-indigo-50 border-blue-200'
+            isDark
+              ? 'bg-white/[0.03] border-white/[0.08]'
+              : 'bg-slate-50/85 border-slate-200'
           }`}
         >
           <div className="flex items-center justify-between gap-2 mb-2">
             <div className="flex items-center gap-2">
-              <div className="p-1.5 rounded-lg bg-blue-500/20 text-blue-400">
-                <Activity size={16} />
-              </div>
-              <span className="text-xs font-bold uppercase tracking-wider text-blue-400">
-                {language === 'tr' ? 'Bugünkü Giriş Raporu' : "Today's Visit Report"}
+              <Activity size={15} className="text-blue-500" />
+              <span className="text-xs font-semibold text-blue-500">
+                {language === 'tr' ? 'Bugünkü Giriş Özeti' : "Today's Visit Summary"}
               </span>
             </div>
-            <span className="text-[11px] font-medium text-zinc-400">
+            <span className="text-[11px] font-medium text-zinc-500">
               {new Date().toLocaleDateString(language === 'tr' ? 'tr-TR' : 'en-US', { day: 'numeric', month: 'long', year: 'numeric' })}
             </span>
           </div>
 
-          <div className="flex items-baseline gap-3 my-2">
-            <span className="text-4xl font-black text-blue-500 tracking-tight">
+          <div className="flex items-baseline gap-2.5 my-1.5">
+            <span className="text-3xl font-bold text-blue-500 tabular-nums">
               {todayVisits}
             </span>
-            <span className="text-sm font-semibold text-zinc-400">
-              {language === 'tr' ? 'kez bugün giriş yaptı / sayfayı açtı' : 'visits / opens today'}
+            <span className={`text-xs font-medium ${isDark ? 'text-zinc-400' : 'text-slate-600'}`}>
+              {language === 'tr' ? 'oturum açma / ziyaret' : 'visits today'}
             </span>
           </div>
 
-          <p className="text-xs text-zinc-400 leading-relaxed">
-            {todayVisits === 0
-              ? (language === 'tr' ? 'Kullanıcı bugün henüz uygulamayı açmadı veya oturum açmadı.' : 'User has not opened the app today yet.')
-              : todayVisits === 1
-              ? (language === 'tr' ? 'Kullanıcı bugün uygulamayı 1 kez açıp kullandı.' : 'User opened and used the app 1 time today.')
-              : (language === 'tr' ? `Kullanıcı bugün Chat_CNR'ı tam ${todayVisits} kez ziyaret edip oturum açtı.` : `User visited and opened Chat_CNR ${todayVisits} times today.`)}
-          </p>
-
-          {/* Mini 5-Day Activity Visualizer */}
-          <div className="mt-4 pt-3 border-t border-zinc-800/40">
-            <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider block mb-2">
-              {language === 'tr' ? 'Son Günlerin Giriş Geçmişi' : 'Recent Visit History'}
+          <div className={`mt-3 pt-3 border-t ${isDark ? 'border-white/[0.06]' : 'border-slate-200/80'}`}>
+            <span className="text-[11px] font-medium text-zinc-500 block mb-2">
+              {language === 'tr' ? 'Son 5 Gün' : 'Last 5 Days'}
             </span>
             <div className="grid grid-cols-5 gap-2 text-center">
               {recentDays.map((d, i) => (
@@ -255,17 +229,14 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
                   key={d.dateKey}
                   className={`p-2 rounded-xl border flex flex-col items-center justify-center ${
                     i === 0
-                      ? 'bg-blue-600/15 border-blue-500/40 text-blue-400'
-                      : theme === 'dark'
-                      ? 'bg-zinc-900/60 border-zinc-800 text-zinc-400'
-                      : 'bg-white border-zinc-200 text-zinc-600'
+                      ? 'bg-blue-600/12 border-blue-500/30 text-blue-400'
+                      : isDark
+                      ? 'bg-white/[0.03] border-white/[0.06] text-zinc-400'
+                      : 'bg-white border-slate-200 text-slate-600'
                   }`}
                 >
-                  <span className="text-[10px] font-semibold">{d.dayLabel}</span>
-                  <span className="text-base font-black mt-0.5">{d.count}</span>
-                  <span className="text-[9px] opacity-70">
-                    {language === 'tr' ? 'giriş' : 'visits'}
-                  </span>
+                  <span className="text-[10px] font-medium">{d.dayLabel}</span>
+                  <span className="text-sm font-bold mt-0.5 tabular-nums">{d.count}</span>
                 </div>
               ))}
             </div>
@@ -275,49 +246,45 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
         {/* PRO Subscription Management Section */}
         <div
           className={`p-4 rounded-2xl border mb-4 space-y-3 ${
-            theme === 'dark' ? 'bg-[#181818] border-zinc-800' : 'bg-zinc-50 border-zinc-200'
+            isDark ? 'bg-white/[0.03] border-white/[0.08]' : 'bg-slate-50/85 border-slate-200'
           }`}
         >
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Crown size={18} className="text-amber-400" />
-              <span className="text-sm font-bold">
-                {language === 'tr' ? 'PRO Üyelik Durumu' : 'PRO Status'}
+              <Crown size={16} className="text-amber-500" />
+              <span className="text-sm font-semibold">
+                {language === 'tr' ? 'CNR PRO Durumu' : 'CNR PRO Status'}
               </span>
             </div>
-            {user.isPro ? (
-              <span className="text-xs font-bold text-amber-400 bg-amber-500/15 px-2.5 py-1 rounded-full border border-amber-500/30">
-                {(() => {
-                  if (!user.proExpiresAt) return language === 'tr' ? 'Aktif PRO' : 'Active PRO';
-                  const exp = (user.proExpiresAt as any).toDate
-                    ? (user.proExpiresAt as any).toDate()
-                    : new Date(user.proExpiresAt);
-                  const diffDays = Math.max(0, Math.ceil((exp.getTime() - Date.now()) / (1000 * 60 * 60 * 24)));
-                  return `PRO (${diffDays} ${t.proDaysLeft})`;
-                })()}
-              </span>
-            ) : (
-              <span className="text-xs font-semibold text-zinc-500 bg-zinc-800/40 px-2.5 py-1 rounded-full">
-                {language === 'tr' ? 'Standart Üye (Ücretsiz)' : 'Standard Member (Free)'}
-              </span>
-            )}
+            <span className={`text-xs font-medium ${user.isPro ? 'text-amber-400' : 'text-zinc-500'}`}>
+              {user.isPro
+                ? (() => {
+                    if (!user.proExpiresAt) return language === 'tr' ? 'Aktif PRO' : 'Active PRO';
+                    const exp = (user.proExpiresAt as any).toDate
+                      ? (user.proExpiresAt as any).toDate()
+                      : new Date(user.proExpiresAt);
+                    const diffDays = Math.max(0, Math.ceil((exp.getTime() - Date.now()) / (1000 * 60 * 60 * 24)));
+                    return `PRO · ${diffDays} ${t.proDaysLeft}`;
+                  })()
+                : (language === 'tr' ? 'Standart Üye' : 'Standard Member')}
+            </span>
           </div>
 
           <div className="flex items-center justify-between gap-3 pt-1">
-            <p className="text-xs text-zinc-400 leading-relaxed">
+            <p className={`text-xs leading-relaxed ${isDark ? 'text-zinc-400' : 'text-slate-600'}`}>
               {user.isPro
-                ? (language === 'tr' ? 'Bu kullanıcı şu anda PRO avantajlarından (sınırsız kota, derin düşünme, hızlı yanıt) yararlanıyor.' : 'This user is currently enjoying PRO privileges (unlimited quota, deep reasoning, rapid response).')
-                : (language === 'tr' ? '1 Aylığına PRO yapabilir veya istediğiniz zaman kapatabilirsiniz.' : 'Activate PRO for 1 month or turn it off anytime.')}
+                ? (language === 'tr' ? 'Kullanıcı şu anda CNR PRO öncelikli erişim ve derin analiz özelliklerini kullanıyor.' : 'This user currently has CNR PRO priority access and deep reasoning enabled.')
+                : (language === 'tr' ? '1 aylığına PRO tanımlayabilir veya istediğiniz zaman kapatabilirsiniz.' : 'Activate PRO for 1 month or disable it anytime.')}
             </p>
             <button
               id="user-detail-toggle-pro-btn"
               type="button"
               disabled={isProLoading}
               onClick={handleProClick}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all shrink-0 active:scale-95 ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors shrink-0 ${
                 user.isPro
-                  ? 'bg-red-500/20 text-red-400 border border-red-500/40 hover:bg-red-500/30'
-                  : 'bg-amber-500 hover:bg-amber-600 text-black font-extrabold shadow-md shadow-amber-500/20'
+                  ? 'bg-red-500/15 text-red-400 border border-red-500/30 hover:bg-red-500/25'
+                  : 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
               }`}
             >
               {isProLoading ? (language === 'tr' ? 'İşleniyor...' : 'Processing...') : user.isPro ? t.proTurnOff : t.proTurnOn}
@@ -325,21 +292,21 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
           </div>
         </div>
 
-        {/* Send Direct / Monthly Notification to this User */}
+        {/* Send Direct Notification to this User */}
         <div
           className={`p-4 rounded-2xl border space-y-3 ${
-            theme === 'dark' ? 'bg-[#181818] border-zinc-800' : 'bg-zinc-50 border-zinc-200'
+            isDark ? 'bg-white/[0.03] border-white/[0.08]' : 'bg-slate-50/85 border-slate-200'
           }`}
         >
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Bell size={18} className="text-blue-400" />
-              <span className="text-sm font-bold">
-                {language === 'tr' ? 'Kullanıcıya Özel Bildirim Gönder' : 'Send Custom Notification'}
+              <Bell size={16} className="text-blue-500" />
+              <span className="text-sm font-semibold">
+                {language === 'tr' ? 'Kullanıcıya Bildirim Gönder' : 'Send Direct Notification'}
               </span>
             </div>
-            <span className="text-[10px] font-bold text-zinc-400 bg-zinc-800/40 px-2 py-0.5 rounded">
-              Web Push / In-App
+            <span className="text-[11px] text-zinc-500">
+              Uygulama içi bildirim
             </span>
           </div>
 
@@ -348,11 +315,11 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
               type="text"
               value={notifMessage}
               onChange={(e) => setNotifMessage(e.target.value)}
-              placeholder={language === 'tr' ? "Örn: Merhaba, yeni yapay zeka güncellemeleri hazır!" : "e.g., Hello, new AI features are ready!"}
-              className={`w-full px-3.5 py-2.5 rounded-xl text-xs border transition-all focus:outline-none focus:ring-2 focus:ring-blue-500/50 ${
-                theme === 'dark'
-                  ? 'bg-zinc-900 border-zinc-800 text-white placeholder:text-zinc-600'
-                  : 'bg-white border-zinc-200 text-zinc-900 placeholder:text-zinc-400'
+              placeholder={language === 'tr' ? 'Bildirim mesajı yazın...' : 'Write a notification message...'}
+              className={`w-full px-3.5 py-2.5 rounded-xl text-xs border transition-colors focus:outline-none focus:border-blue-500/60 ${
+                isDark
+                  ? 'bg-white/[0.04] border-white/[0.08] text-white placeholder:text-zinc-500'
+                  : 'bg-white border-slate-200 text-slate-900 placeholder:text-slate-400'
               }`}
             />
 
@@ -362,51 +329,51 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
                 onClick={() =>
                   setNotifMessage(
                     language === 'tr'
-                      ? `Chat_CNR Aylık Hatırlatıcı: Yeni yapay zeka özellikleri ve sesli Hey CNR asistanı sizi bekliyor! 🚀`
-                      : `Chat_CNR Monthly Reminder: New AI capabilities and voice Hey CNR assistant await you! 🚀`
+                      ? 'CNR Hatırlatıcı: Yeni güncellemeler ve web arama iyileştirmeleri kullanıma hazır.'
+                      : 'CNR Reminder: Latest updates and web search improvements are ready.'
                   )
                 }
-                className="text-[11px] text-blue-400 hover:underline font-medium"
+                className="text-xs text-blue-500 hover:underline font-medium"
               >
-                + {language === 'tr' ? 'Aylık Şablonu Ekle' : 'Insert Monthly Template'}
+                + {language === 'tr' ? 'Şablon Ekle' : 'Insert Template'}
               </button>
 
               <button
                 id="user-detail-send-notif-btn"
                 type="submit"
                 disabled={isSendingNotif || !notifMessage.trim()}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-all disabled:opacity-40"
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors disabled:opacity-40"
               >
                 <Send size={12} />
-                <span>{isSendingNotif ? (language === 'tr' ? 'Gönderiliyor...' : 'Sending...') : (language === 'tr' ? 'Bildirimi Gönder' : 'Send Notification')}</span>
+                <span>{isSendingNotif ? (language === 'tr' ? 'Gönderiliyor...' : 'Sending...') : (language === 'tr' ? 'Gönder' : 'Send')}</span>
               </button>
             </div>
           </form>
 
           {notifSentSuccess && (
             <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs flex items-center gap-2">
-              <CheckCircle2 size={15} />
-              <span>{language === 'tr' ? 'Bildirim başarıyla kaydedildi ve kullanıcıya iletildi!' : 'Notification saved and delivered successfully!'}</span>
+              <CheckCircle2 size={14} />
+              <span>{language === 'tr' ? 'Bildirim kullanıcıya iletildi.' : 'Notification sent.'}</span>
             </div>
           )}
         </div>
 
         {/* Footer Actions */}
-        <div className="pt-5 mt-2 flex items-center justify-between border-t border-zinc-800/40">
+        <div className={`pt-4 mt-2 flex items-center justify-between border-t ${isDark ? 'border-white/[0.07]' : 'border-slate-200/80'}`}>
           <a
-            href={`mailto:${user.email}?subject=Chat_CNR%20Info`}
-            className="text-xs font-semibold text-zinc-400 hover:text-white flex items-center gap-1.5 transition-colors"
+            href={`mailto:${user.email}?subject=CNR%20Bilgi`}
+            className={`text-xs font-semibold flex items-center gap-1.5 transition-colors ${isDark ? 'text-zinc-400 hover:text-white' : 'text-slate-600 hover:text-slate-900'}`}
           >
             <Mail size={13} />
-            <span>{language === 'tr' ? 'Doğrudan E-posta Yaz' : 'Email Directly'}</span>
+            <span>{language === 'tr' ? 'E-posta Gönder' : 'Email Directly'}</span>
           </a>
 
           <button
             onClick={onClose}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-              theme === 'dark'
-                ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
-                : 'bg-zinc-100 hover:bg-zinc-200 text-zinc-800'
+            className={`px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
+              isDark
+                ? 'bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200'
+                : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
             }`}
           >
             {t.close}

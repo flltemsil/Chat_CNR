@@ -20,18 +20,18 @@ export default defineConfig(({ mode }) => {
           manifest: {
             name: 'CNR',
             short_name: 'CNR',
-            description: 'CNR — bağımsız yapay zeka asistanı.',
+            description: 'CNR — Doruk Ali ARSLAN tarafından geliştirilen hızlı ve akıllı yapay zeka platformu.',
             theme_color: '#0a0a0a',
             background_color: '#0a0a0a',
             display: 'standalone',
-            id: 'com.cnr.app',
+            id: 'com.dorukaliarslan.chatcnr',
             iarc_rating_id: 'e5c6a1e3-1b2c-3d4e-5f6a-1b2c3d4e5f6a',
             prefer_related_applications: false,
             related_applications: [
               {
                 platform: 'play',
-                url: 'https://play.google.com/store/apps/details?id=com.cnr.app',
-                id: 'com.cnr.app'
+                url: 'https://play.google.com/store/apps/details?id=com.dorukaliarslan.chatcnr',
+                id: 'com.dorukaliarslan.chatcnr'
               }
             ],
             lang: 'tr-TR',
@@ -83,6 +83,7 @@ export default defineConfig(({ mode }) => {
             orientation: "portrait"
           },
           workbox: {
+            maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
             cleanupOutdatedCaches: true,
             clientsClaim: true,
             skipWaiting: true,
@@ -133,7 +134,7 @@ export default defineConfig(({ mode }) => {
               }
             ]
           },
-          devOptions: { enabled: false }
+          devOptions: { enabled: true }
         })
       ],
       build: {
@@ -141,7 +142,6 @@ export default defineConfig(({ mode }) => {
       },
       define: {
         'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV || 'development'),
-        'process.env.CHAT_CNR_API_KEY': JSON.stringify(env.CHAT_CNR_API_KEY || ''),
         'process.env.VITE_STRIPE_PUBLISHABLE_KEY': JSON.stringify(env.VITE_STRIPE_PUBLISHABLE_KEY || '')
       },
       resolve: {

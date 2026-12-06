@@ -3,11 +3,7 @@ import {
   X,
   Bell,
   Send,
-  Sparkles,
-  Calendar,
   CheckCircle2,
-  AlertCircle,
-  Radio,
   Clock,
   Volume2
 } from 'lucide-react';
@@ -30,10 +26,11 @@ export const BroadcastNotificationModal: React.FC<BroadcastNotificationModalProp
   userCount,
 }) => {
   const isTr = language === 'tr';
-  const defaultTitle = isTr ? 'CNR Aylık Hatırlatıcı 🌟' : 'CNR Monthly Reminder 🌟';
+  const isDark = theme === 'dark';
+  const defaultTitle = isTr ? 'CNR Aylık Duyuru' : 'CNR Monthly Update';
   const defaultMsg = isTr
-    ? 'Yeni yapay zeka güncellemeleri, sesli "Hey CNR" özellikleri ve akıllı araçlar sizi bekliyor! Sohbete katılmak için tıklayın.'
-    : 'New AI model updates, "Hey CNR" voice features, and intelligent tools are waiting for you! Tap to chat.';
+    ? 'Yeni model güncellemeleri, sohbet içi görsel arama ve iyileştirmeler yayında.'
+    : 'New model updates, inline image lookup, and workspace improvements are available.';
 
   const [title, setTitle] = useState(defaultTitle);
   const [message, setMessage] = useState(defaultMsg);
@@ -45,28 +42,28 @@ export const BroadcastNotificationModal: React.FC<BroadcastNotificationModalProp
 
   const presets = [
     {
-      label: isTr ? '📅 Standart Aylık Hatırlatıcı' : '📅 Standard Monthly Reminder',
+      label: isTr ? 'Aylık Hatırlatıcı' : 'Monthly Reminder',
       type: 'monthly' as const,
-      title: isTr ? 'CNR Aylık Hatırlatıcı 🌟' : 'CNR Monthly Reminder 🌟',
+      title: isTr ? 'CNR Aylık Duyuru' : 'CNR Monthly Update',
       msg: isTr
-        ? 'Yeni yapay zeka modelleri, sesli "Hey CNR" özellikleri ve aylık geliştirmeler sizi bekliyor! Sohbete dönmek için tıklayın.'
-        : 'New AI models, voice "Hey CNR" features, and monthly upgrades are here! Tap to start chatting.',
+        ? 'Yeni güncellemeler, web arama geliştirmeleri ve arka plan bildirim desteği yayında.'
+        : 'New updates, web search enhancements, and background response alerts are now live.',
     },
     {
-      label: isTr ? '🚀 Yeni Sürüm & Özellik Duyurusu' : '🚀 Release & Feature Announcement',
+      label: isTr ? 'Sürüm Duyurusu' : 'Release Announcement',
       type: 'announcement' as const,
-      title: isTr ? 'CNR Yeni Özellikler Yayında! 🚀' : 'CNR New Features Released! 🚀',
+      title: isTr ? 'CNR Yeni Sürüm Yayında' : 'CNR New Version Released',
       msg: isTr
-        ? 'Uygulamamıza sesli uyandırma (Hey CNR), gelişmiş profil analizi ve yeni araçlar eklendi.'
-        : 'Voice wake word (Hey CNR), advanced profile analysis, and new tools have been added to CNR.',
+        ? 'Uygulamaya CNR, CNR PRO ve CNR APEX seçenekleri ile yenilenmiş çalışma alanı eklendi.'
+        : 'Updated workspace with CNR, CNR PRO, and CNR APEX options is now live.',
     },
     {
-      label: isTr ? '👑 PRO Üyelik & Ayrıcalıklar' : '👑 PRO Membership & Privileges',
+      label: isTr ? 'PRO Bilgilendirmesi' : 'PRO Overview',
       type: 'monthly' as const,
-      title: isTr ? 'CNR PRO ile Sınırsız Güç 👑' : 'Unlimited Power with CNR PRO 👑',
+      title: isTr ? 'CNR PRO Erişimi' : 'CNR PRO Access',
       msg: isTr
-        ? 'Sınırsız mesajlaşma ve en güncel yapay zeka zekası için PRO avantajlarını inceleyin.'
-        : 'Explore PRO privileges for unlimited messages and the fastest, smartest AI models.',
+        ? 'Derin araştırma ve öncelikli yanıt kapasitesi için CNR PRO seçeneklerini inceleyebilirsiniz.'
+        : 'Explore CNR PRO for deeper reasoning and priority response capacity.',
     },
   ];
 
@@ -85,8 +82,8 @@ export const BroadcastNotificationModal: React.FC<BroadcastNotificationModalProp
       );
       setSuccessMsg(
         isTr
-          ? `Bildirim ${userCount} kayıtlı kullanıcıya başarıyla yayınlandı ve cihazlara iletildi!`
-          : `Notification successfully broadcasted to ${userCount} registered users!`
+          ? `Bildirim ${userCount} kayıtlı kullanıcıya yayınlandı.`
+          : `Notification sent to ${userCount} registered users.`
       );
       setTimeout(() => {
         setSuccessMsg(null);
@@ -109,8 +106,8 @@ export const BroadcastNotificationModal: React.FC<BroadcastNotificationModalProp
       } else {
         alert(
           isTr
-            ? 'Tarayıcı bildirim izni verilmedi. Lütfen tarayıcınızın site ayarlarından bildirim iznini açın.'
-            : 'Notification permission not granted. Please enable notifications in your browser settings.'
+            ? 'Tarayıcı bildirim izni verilmedi. Lütfen tarayıcı ayarlarından izin verin.'
+            : 'Notification permission not granted. Please enable notifications in browser settings.'
         );
       }
     });
@@ -119,57 +116,57 @@ export const BroadcastNotificationModal: React.FC<BroadcastNotificationModalProp
   return (
     <div
       id="broadcast-notif-modal-backdrop"
-      className="fixed inset-0 z-[230] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
+      className="fixed inset-0 z-[230] flex items-center justify-center p-3 sm:p-4 bg-black/70 backdrop-blur-md"
     >
       <div
         id="broadcast-notif-modal-container"
-        className={`w-full max-w-lg max-h-[90vh] overflow-y-auto custom-scrollbar border rounded-3xl p-5 sm:p-7 shadow-2xl flex flex-col transition-all ${
-          theme === 'dark'
-            ? 'bg-[#121212] border-zinc-800 text-white'
-            : 'bg-white border-zinc-200 text-zinc-900'
+        className={`w-full max-w-lg max-h-[90vh] overflow-y-auto custom-scrollbar border rounded-3xl p-5 sm:p-6 shadow-2xl flex flex-col backdrop-blur-2xl ${
+          isDark
+            ? 'bg-[#10141f]/90 border-white/[0.09] text-white'
+            : 'bg-white/92 border-slate-200/90 text-slate-900'
         }`}
       >
         {/* Header */}
-        <div className="flex items-center justify-between pb-4 border-b border-zinc-800/40">
+        <div className={`flex items-center justify-between pb-4 border-b ${isDark ? 'border-white/[0.07]' : 'border-slate-200/80'}`}>
           <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-amber-500/15 text-amber-500">
-              <Bell size={20} />
+            <div className="p-2 rounded-xl bg-amber-500/12 text-amber-500">
+              <Bell size={18} />
             </div>
             <div>
-              <h2 className="text-lg font-bold">
-                {isTr ? 'Kullanıcılara Aylık / Genel Bildirim Gönder' : 'Broadcast Monthly / General Notification'}
+              <h2 className="text-base font-bold">
+                {isTr ? 'Genel Bildirim Yayınla' : 'Broadcast Notification'}
               </h2>
-              <p className="text-xs text-zinc-500">
+              <p className="text-xs text-zinc-500 tabular-nums">
                 {isTr
-                  ? `Kayıtlı ${userCount} kullanıcıya web push & bildirim yayını`
-                  : `Web push & broadcast notification to ${userCount} registered users`}
+                  ? `${userCount} kayıtlı kullanıcıya gönderilecek`
+                  : `Will be delivered to ${userCount} registered users`}
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className={`p-2 rounded-xl transition-all ${
-              theme === 'dark'
-                ? 'text-zinc-400 hover:bg-zinc-800 hover:text-white'
-                : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900'
+            className={`p-2 rounded-xl transition-colors ${
+              isDark
+                ? 'text-zinc-400 hover:bg-white/[0.06] hover:text-white'
+                : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
-            <X size={20} />
+            <X size={18} />
           </button>
         </div>
 
         {/* Informative Explanation */}
         <div className="py-4">
           <div className="p-3.5 rounded-2xl bg-blue-500/10 border border-blue-500/20 text-blue-400 text-xs flex items-start gap-2.5">
-            <Clock size={16} className="shrink-0 mt-0.5" />
+            <Clock size={15} className="shrink-0 mt-0.5" />
             <div className="space-y-1">
-              <p className="font-bold">
-                {isTr ? 'Aylık Bildirim Döngüsü Nasıl Çalışır?' : 'How Does the Monthly Notification Cycle Work?'}
+              <p className="font-semibold">
+                {isTr ? 'Aylık Bildirim Döngüsü' : 'Monthly Notification Cycle'}
               </p>
               <p className="leading-relaxed opacity-90 text-[11px]">
                 {isTr
-                  ? 'Kullanıcılar uygulamayı açtıklarında 30 gün (1 ay) geçmişse sistem otomatik olarak aylık hatırlatıcı bildirimini tetikler. Ayrıca siz buradan dilediğiniz an tek tıkla tüm kullanıcılara aylık veya özel bildirim yayınlayabilirsiniz.'
-                  : 'When users open the app after 30 days (1 month), the system automatically triggers a monthly reminder. You can also broadcast custom or monthly notifications to all users anytime from here.'}
+                  ? 'Kullanıcılar uygulamayı açtıklarında 30 gün geçmişse sistem hatırlatıcıyı tetikler. Buradan doğrudan da duyuru yayınlayabilirsiniz.'
+                  : 'Monthly reminders trigger every 30 days on visit, or you can broadcast an announcement directly from here.'}
               </p>
             </div>
           </div>
@@ -177,8 +174,8 @@ export const BroadcastNotificationModal: React.FC<BroadcastNotificationModalProp
 
         {/* Presets */}
         <div className="space-y-2 mb-4">
-          <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider block">
-            {isTr ? 'Hızlı Şablon Seç' : 'Quick Template Presets'}
+          <label className="text-xs font-medium text-zinc-500 block">
+            {isTr ? 'Hazır Şablonlar' : 'Quick Presets'}
           </label>
           <div className="flex flex-wrap gap-2">
             {presets.map((p, idx) => (
@@ -190,12 +187,12 @@ export const BroadcastNotificationModal: React.FC<BroadcastNotificationModalProp
                   setMessage(p.msg);
                   setNotifType(p.type);
                 }}
-                className={`text-xs px-3 py-1.5 rounded-xl border transition-all ${
+                className={`text-xs px-3 py-1.5 rounded-xl border transition-colors ${
                   title === p.title
-                    ? 'bg-amber-500/20 border-amber-500/50 text-amber-400 font-bold'
-                    : theme === 'dark'
-                    ? 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-zinc-700'
-                    : 'bg-zinc-50 border-zinc-200 text-zinc-700 hover:bg-zinc-100'
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-400 font-semibold'
+                    : isDark
+                    ? 'bg-white/[0.04] border-white/[0.08] text-zinc-400 hover:text-zinc-200'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
                 }`}
               >
                 {p.label}
@@ -207,7 +204,7 @@ export const BroadcastNotificationModal: React.FC<BroadcastNotificationModalProp
         {/* Form */}
         <form onSubmit={handleSend} className="space-y-4">
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-zinc-400">
+            <label className="text-xs font-semibold text-zinc-400">
               {isTr ? 'Bildirim Başlığı' : 'Notification Title'}
             </label>
             <input
@@ -215,18 +212,18 @@ export const BroadcastNotificationModal: React.FC<BroadcastNotificationModalProp
               required
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder={isTr ? 'Örn: CNR Aylık Hatırlatıcı' : 'e.g. CNR Monthly Reminder'}
-              className={`w-full px-4 py-2.5 rounded-xl text-sm border transition-all focus:outline-none focus:ring-2 focus:ring-amber-500/50 ${
-                theme === 'dark'
-                  ? 'bg-zinc-900 border-zinc-800 text-white'
-                  : 'bg-white border-zinc-200 text-zinc-900'
+              placeholder={isTr ? 'Örn: CNR Güncellemesi' : 'e.g. CNR Update'}
+              className={`w-full px-4 py-2.5 rounded-xl text-sm border transition-colors focus:outline-none focus:border-amber-500/60 ${
+                isDark
+                  ? 'bg-white/[0.04] border-white/[0.08] text-white'
+                  : 'bg-white border-slate-200 text-slate-900'
               }`}
             />
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-zinc-400">
-              {isTr ? 'Bildirim İçeriği (Mesaj)' : 'Notification Content (Message)'}
+            <label className="text-xs font-semibold text-zinc-400">
+              {isTr ? 'Bildirim Mesajı' : 'Notification Message'}
             </label>
             <textarea
               required
@@ -235,41 +232,40 @@ export const BroadcastNotificationModal: React.FC<BroadcastNotificationModalProp
               onChange={(e) => setMessage(e.target.value)}
               placeholder={
                 isTr
-                  ? 'Kullanıcılara iletilecek mesajınızı buraya yazın...'
-                  : 'Write your broadcast message to users here...'
+                  ? 'Kullanıcılara iletilecek mesajı yazın...'
+                  : 'Write your broadcast message...'
               }
-              className={`w-full px-4 py-2.5 rounded-xl text-sm border transition-all resize-none focus:outline-none focus:ring-2 focus:ring-amber-500/50 ${
-                theme === 'dark'
-                  ? 'bg-zinc-900 border-zinc-800 text-white'
-                  : 'bg-white border-zinc-200 text-zinc-900'
+              className={`w-full px-4 py-2.5 rounded-xl text-sm border transition-colors resize-none focus:outline-none focus:border-amber-500/60 ${
+                isDark
+                  ? 'bg-white/[0.04] border-white/[0.08] text-white'
+                  : 'bg-white border-slate-200 text-slate-900'
               }`}
             />
           </div>
 
-          {/* Test Button & Send Button */}
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
             <button
               type="button"
               onClick={handleTestLocal}
-              className={`w-full sm:w-auto px-4 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
-                theme === 'dark'
-                  ? 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
-                  : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100'
+              className={`w-full sm:w-auto px-4 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                isDark
+                  ? 'border-white/[0.08] bg-white/[0.04] text-zinc-300 hover:bg-white/[0.08]'
+                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
               }`}
             >
               <Volume2 size={14} />
-              <span>{isTr ? 'Kendi Cihazımda Test Et' : 'Test on My Device'}</span>
+              <span>{isTr ? 'Cihazımda Test Et' : 'Test Locally'}</span>
             </button>
 
             <button
               type="submit"
               disabled={isSubmitting || !title.trim() || !message.trim()}
-              className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-black font-extrabold text-xs flex items-center justify-center gap-2 transition-all shadow-md shadow-amber-500/20 active:scale-95 disabled:opacity-40"
+              className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs flex items-center justify-center gap-2 transition-colors disabled:opacity-40"
             >
               <Send size={14} />
               <span>
                 {isSubmitting
-                  ? (isTr ? 'Yayınlanıyor...' : 'Broadcasting...')
+                  ? (isTr ? 'Gönderiliyor...' : 'Sending...')
                   : (isTr ? 'Tüm Kullanıcılara Gönder' : 'Send to All Users')}
               </span>
             </button>
@@ -278,7 +274,7 @@ export const BroadcastNotificationModal: React.FC<BroadcastNotificationModalProp
 
         {successMsg && (
           <div className="mt-4 p-3 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs flex items-center gap-2">
-            <CheckCircle2 size={16} />
+            <CheckCircle2 size={15} />
             <span>{successMsg}</span>
           </div>
         )}

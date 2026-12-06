@@ -1,6 +1,6 @@
 {
   "name": "CNR",
-  "description": "A high-precision, multi-disciplinary AI assistant powered by stable high-performance models with real-time Google Search grounding.",
+  "description": "CNR — Hızlı yanıt, canlı web araması ve odaklı yapay zeka çalışma alanı.",
   "requestFramePermissions": [
     "geolocation",
     "camera",

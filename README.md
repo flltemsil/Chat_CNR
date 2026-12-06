@@ -24,9 +24,10 @@ Bu uygulama, izinsiz kod değişikliklerine ve telif hakkı ihlallerine karşı 
    ```bash
    npm install
    ```
-3. `.env` dosyasını oluşturun ve API anahtarınızı ekleyin:
+3. `.env` dosyasını oluşturun ve API anahtarlarınızı ekleyin:
    ```env
-   CHAT_CNR_API_KEY=your_api_key_here
+   CHAT_CNR_API_KEY=your_standard_api_key_1,your_standard_api_key_2
+   CNR_APEX_API_KEY=your_billing_enabled_apex_key
    ```
 4. Uygulamayı başlatın:
    ```bash
@@ -35,4 +36,4 @@ Bu uygulama, izinsiz kod değişikliklerine ve telif hakkı ihlallerine karşı 
 
 ---
 **Geliştirici:** Doruk Ali Arslan  
-**Sürüm:** 1.0.0 (2026)
+**Sürüm:** 3.1.0 (2026-12-06)

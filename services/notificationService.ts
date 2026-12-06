@@ -36,31 +36,41 @@ export const notificationService = {
     }
   },
 
-  showLocalNotification(title: string, options?: NotificationOptions): boolean {
+  showLocalNotification(
+    title: string,
+    options?: NotificationOptions & { onClick?: () => void }
+  ): boolean {
     if (!this.isSupported() || Notification.permission !== 'granted') {
       return false;
     }
+    const { onClick, ...nativeOpts } = options || {};
     try {
       const notif = new Notification(title, {
         icon: 'https://cdn-icons-png.flaticon.com/512/1698/1698535.png',
         badge: 'https://cdn-icons-png.flaticon.com/512/1698/1698535.png',
-        ...options,
+        ...nativeOpts,
       });
 
       notif.onclick = () => {
-        window.focus();
+        try {
+          window.focus();
+          if (onClick) onClick();
+        } catch {}
         notif.close();
       };
       return true;
     } catch (e) {
       console.warn('Native notification failed, falling back to Service Worker if present', e);
-      if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
-        navigator.serviceWorker.ready.then(reg => {
-          reg.showNotification(title, {
-            icon: 'https://cdn-icons-png.flaticon.com/512/1698/1698535.png',
-            ...options,
-          });
-        }).catch(console.error);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.ready
+          .then((reg) => {
+            return reg.showNotification(title, {
+              icon: 'https://cdn-icons-png.flaticon.com/512/1698/1698535.png',
+              badge: 'https://cdn-icons-png.flaticon.com/512/1698/1698535.png',
+              ...nativeOpts,
+            });
+          })
+          .catch(() => {});
       }
       return false;
     }
@@ -91,8 +101,8 @@ export const notificationService = {
     const shouldSend = !lastNotifTime || (now - lastNotifTime >= MONTH_IN_MS);
 
     if (shouldSend) {
-      const title = 'Chat_CNR Aylık Hatırlatıcı 🌟';
-      const body = `Merhaba ${user.name || 'Dostum'}! Chat_CNR'daki yeni yapay zeka özellikleri, sesli 'Hey CNR' komutları ve güncellemeler seni bekliyor.`;
+      const title = 'CNR Aylık Hatırlatıcı';
+      const body = `Merhaba ${user.name || 'Dostum'}! CNR'daki yeni yapay zeka özellikleri, sesli 'Hey CNR' komutları ve güncellemeler seni bekliyor.`;
 
       // Show native browser notification if granted
       this.showLocalNotification(title, {

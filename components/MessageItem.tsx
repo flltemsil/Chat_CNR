@@ -1,10 +1,9 @@
-
 import React, { useState, useEffect, useRef } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Message, ThemeColor, AppearanceMode, Language } from '../types';
-import { Search, User, Cpu, Volume2, Download, ExternalLink, Brain, ThumbsUp, ThumbsDown, RefreshCcw, Layers } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
+import { Search, User, Cpu, Volume2, Download, ExternalLink, Brain, ThumbsUp, ThumbsDown, RefreshCcw, Layers, Copy, Check } from 'lucide-react';
+import { motion } from 'motion/react';
 import { translations } from '../translations';
 
 interface MessageItemProps {
@@ -23,9 +22,22 @@ const MessageItem: React.FC<MessageItemProps> = React.memo(({ message, themeColo
   const isUser = message.role === 'user';
   const isDark = appearance === 'dark';
   const [displayText, setDisplayText] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [brokenImageUrls, setBrokenImageUrls] = useState<Record<string, boolean>>({});
   const lastFullTextRef = useRef('');
 
-  // Typewriter effect state management
+  const handleImageError = (url: string) => {
+    setBrokenImageUrls((prev) => ({ ...prev, [url]: true }));
+  };
+
+  const handleCopyMessage = async () => {
+    try {
+      await navigator.clipboard.writeText(message.text || '');
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {}
+  };
+
   useEffect(() => {
     if (isUser || !isStreaming) {
       setDisplayText(message.text || '');
@@ -35,7 +47,7 @@ const MessageItem: React.FC<MessageItemProps> = React.memo(({ message, themeColo
     if (message.text && message.text.length > lastFullTextRef.current.length) {
       const newChars = message.text.slice(lastFullTextRef.current.length);
       let index = 0;
-      
+
       const interval = setInterval(() => {
         if (index < newChars.length) {
           setDisplayText(prev => prev + (newChars[index] || ''));
@@ -44,7 +56,7 @@ const MessageItem: React.FC<MessageItemProps> = React.memo(({ message, themeColo
           clearInterval(interval);
           lastFullTextRef.current = message.text;
         }
-      }, 15); // Adjust speed here
+      }, 12);
 
       return () => clearInterval(interval);
     }
@@ -52,103 +64,141 @@ const MessageItem: React.FC<MessageItemProps> = React.memo(({ message, themeColo
 
   const themeClasses = (() => {
     const base = {
-      blue: { bg: 'bg-blue-600', text: 'text-blue-500', border: 'border-blue-500/20', lightBg: 'bg-blue-500/5' },
-      indigo: { bg: 'bg-indigo-600', text: 'text-indigo-500', border: 'border-indigo-500/20', lightBg: 'bg-indigo-500/5' },
-      rose: { bg: 'bg-rose-600', text: 'text-rose-500', border: 'border-rose-500/20', lightBg: 'bg-rose-500/5' },
-      emerald: { bg: 'bg-emerald-600', text: 'text-emerald-500', border: 'border-emerald-500/20', lightBg: 'bg-emerald-500/5' },
-      amber: { bg: 'bg-amber-600', text: 'text-amber-500', border: 'border-amber-500/20', lightBg: 'bg-amber-500/5' },
-      violet: { bg: 'bg-violet-600', text: 'text-violet-500', border: 'border-violet-500/20', lightBg: 'bg-violet-500/5' },
+      blue: { bg: 'bg-blue-600', text: 'text-blue-500' },
+      indigo: { bg: 'bg-indigo-600', text: 'text-indigo-500' },
+      rose: { bg: 'bg-rose-600', text: 'text-rose-500' },
+      emerald: { bg: 'bg-emerald-600', text: 'text-emerald-500' },
+      amber: { bg: 'bg-amber-600', text: 'text-amber-500' },
+      violet: { bg: 'bg-violet-600', text: 'text-violet-500' },
     };
-    return (base[themeColor] || base.blue) as any;
+    return (base[themeColor] || base.blue);
+  })();
+
+  const inlineGallery = (() => {
+    if (Array.isArray(message.images) && message.images.length > 0) {
+      return message.images.filter((img) => img?.url && !brokenImageUrls[img.url]);
+    }
+    if (message.imageUrl && !brokenImageUrls[message.imageUrl]) {
+      return [{ url: message.imageUrl, title: 'CNR Görseli', sourceUrl: undefined }];
+    }
+    return [];
   })();
 
   return (
-    <motion.div 
+    <motion.div
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.3, ease: [0.23, 1, 0.32, 1] }}
+      transition={{ duration: 0.25, ease: [0.23, 1, 0.32, 1] }}
       className={`flex w-full mb-3.5 sm:mb-6 ${isUser ? 'justify-end' : 'justify-start'}`}
     >
       <div className={`flex max-w-[96%] sm:max-w-[88%] md:max-w-[85%] ${isUser ? 'flex-row-reverse' : 'flex-row'}`}>
         {/* Avatar */}
         {isUser ? (
-          <div className={`hidden sm:flex flex-shrink-0 h-9 w-9 rounded-xl items-center justify-center border transition-all ${themeClasses.bg} border-white/10 ml-3`}>
-            <User size={18} className="text-white" />
+          <div className={`hidden sm:flex flex-shrink-0 h-9 w-9 rounded-xl items-center justify-center border ${themeClasses.bg} border-white/15 ml-3 shadow-xs`}>
+            <User size={17} className="text-white" />
           </div>
         ) : (
-          <div className={`flex-shrink-0 h-7 w-7 sm:h-9 sm:w-9 rounded-lg sm:rounded-xl flex items-center justify-center border transition-all mr-2 sm:mr-3 mt-0.5 ${
-            isDark ? 'bg-zinc-900 border-zinc-800' : 'bg-white border-zinc-200'
+          <div className={`flex-shrink-0 h-7 w-7 sm:h-9 sm:w-9 rounded-lg sm:rounded-xl flex items-center justify-center border mr-2 sm:mr-3 mt-0.5 backdrop-blur-md ${
+            isDark ? 'bg-white/[0.04] border-white/[0.08]' : 'bg-white/80 border-slate-200/80'
           }`}>
             <Cpu size={15} className={`sm:hidden ${themeClasses.text}`} />
-            <Cpu size={18} className={`hidden sm:inline ${themeClasses.text}`} />
+            <Cpu size={17} className={`hidden sm:inline ${themeClasses.text}`} />
           </div>
         )}
-        
+
         {/* Content */}
         <div className={`flex flex-col max-w-full min-w-0 ${isUser ? 'items-end' : 'items-start'}`}>
-          <div className={`px-3.5 py-2.5 sm:px-5 sm:py-4 rounded-2xl sm:rounded-[1.5rem] text-[14px] sm:text-[15px] leading-relaxed transition-all duration-500 ease-[0.23, 1, 0.32, 1] group relative max-w-full overflow-x-auto custom-scrollbar ${
-            isUser 
-              ? `${themeClasses.bg} text-white rounded-tr-sm border border-white/10 shadow-[0_10px_30px_rgba(37,99,235,0.15)]` 
-              : `${isDark ? 'bg-[#111111]/90 backdrop-blur-sm text-zinc-100 border-zinc-800/70 shadow-[0_8px_30px_rgba(0,0,0,0.2)]' : 'bg-white text-zinc-900 border-zinc-200 shadow-xs'} border rounded-tl-sm`
+          <div className={`px-4 py-3 sm:px-5 sm:py-4 rounded-2xl text-[14px] sm:text-[15px] leading-relaxed transition-colors duration-200 group relative max-w-full overflow-x-auto custom-scrollbar backdrop-blur-xl ${
+            isUser
+              ? `${themeClasses.bg} text-white rounded-tr-sm border border-white/15 shadow-sm`
+              : `${isDark ? 'bg-[#121622]/75 text-zinc-100 border-white/[0.08]' : 'bg-white/80 text-slate-900 border-slate-200/80 shadow-xs'} border rounded-tl-sm`
           }`}>
             {!isUser && (message.isDeep || message.grounded === true) && (
-              <div className="flex flex-wrap items-center gap-2 mb-3 animate-in fade-in slide-in-from-bottom-2">
+              <div className={`flex flex-wrap items-center gap-2 mb-2.5 text-[11px] font-medium ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}>
                 {message.isDeep && (
-                  <div className="flex items-center gap-1.5 bg-gradient-to-r from-purple-600 to-indigo-600 text-[10px] font-black text-white px-2.5 py-1 rounded-md shadow-lg shadow-purple-500/20 border border-white/10 uppercase tracking-widest">
-                    <Brain size={12} className="animate-pulse" />
+                  <span className="inline-flex items-center gap-1 text-indigo-400">
+                    <Brain size={12} />
                     <span>{t.deepMode}</span>
-                  </div>
+                  </span>
+                )}
+                {message.isDeep && message.grounded === true && (
+                  <span aria-hidden="true">·</span>
                 )}
                 {message.grounded === true && (
-                  <div className="flex items-center gap-1.5 bg-emerald-500/10 text-[10px] font-black text-emerald-500 px-2.5 py-1 rounded-md border border-emerald-500/20 uppercase tracking-widest">
+                  <span className="inline-flex items-center gap-1 text-emerald-500">
                     <Search size={12} />
-                    <span>CNR Search</span>
-                  </div>
+                    <span>CNR Web</span>
+                  </span>
                 )}
               </div>
             )}
-            <div className={`markdown-body prose ${isDark ? 'prose-invert' : ''} max-w-none font-medium tracking-tight selection:bg-blue-500/30 break-words`}>
+
+            <div className={`markdown-body prose ${isDark ? 'prose-invert' : ''} max-w-none font-normal tracking-tight selection:bg-blue-500/30 break-words`}>
               <Markdown remarkPlugins={[remarkGfm]}>
                 {displayText}
               </Markdown>
               {isStreaming && (
                 <motion.span
-                  animate={{ opacity: [0, 1, 0], scale: [1, 1.2, 1] }}
+                  animate={{ opacity: [0, 1, 0], scale: [1, 1.15, 1] }}
                   transition={{ duration: 1, repeat: Infinity, ease: "easeInOut" }}
-                  className={`inline-block w-1.5 h-4 ml-1.5 align-middle rounded-full ${isUser ? 'bg-white/80' : 'bg-blue-600 shadow-[0_0_10px_rgba(37,99,235,0.8)]'}`}
+                  className={`inline-block w-1.5 h-4 ml-1.5 align-middle rounded-full ${isUser ? 'bg-white/80' : 'bg-blue-500'}`}
                 />
               )}
             </div>
-            
-            {message.imageUrl && (
-              <motion.div 
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1 }}
-                className="mt-5 relative group overflow-hidden rounded-2xl border border-zinc-800/40 shadow-2xl"
-              >
-                <img 
-                  src={message.imageUrl} 
-                  alt="AI Generated" 
-                  className="w-full max-w-lg object-cover hover:scale-[1.05] transition-transform duration-1000 ease-out cursor-zoom-in"
-                  referrerPolicy="no-referrer"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-4">
-                  <a 
-                    href={message.imageUrl} 
-                    download={`chat_cnr_${message.id}.png`}
-                    className="bg-white/10 backdrop-blur-2xl hover:bg-white/20 text-white flex items-center gap-2 px-4 py-2 rounded-xl border border-white/20 transition-all text-xs font-bold uppercase tracking-widest"
+
+            {inlineGallery.length > 0 && (
+              <div className={`mt-4 grid gap-3 ${inlineGallery.length > 1 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
+                {inlineGallery.map((img, idx) => (
+                  <motion.div
+                    key={img.url + idx}
+                    initial={{ opacity: 0, scale: 0.97 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    className={`relative group/img overflow-hidden rounded-xl border ${
+                      isDark ? 'bg-black/30 border-white/[0.08]' : 'bg-slate-100/80 border-slate-200/80'
+                    }`}
                   >
-                    <Download size={14} />
-                    <span>{t.downloadHighQuality}</span>
-                  </a>
-                </div>
-              </motion.div>
+                    <img
+                      src={img.url}
+                      alt={img.title || 'CNR Görseli'}
+                      loading="lazy"
+                      onError={() => handleImageError(img.url)}
+                      className={`w-full ${inlineGallery.length > 1 ? 'h-48 sm:h-52' : 'max-w-lg max-h-[420px]'} object-cover hover:scale-[1.02] transition-transform duration-500 ease-out`}
+                      referrerPolicy="no-referrer"
+                    />
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 text-[11px] border-t border-white/[0.08] bg-black/55 text-zinc-200 backdrop-blur-md">
+                      <span className="truncate font-medium opacity-90">{img.title || 'CNR Görseli'}</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {img.sourceUrl && (
+                          <a
+                            href={img.sourceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="hover:text-blue-400 transition-colors flex items-center gap-1"
+                            title={language === 'tr' ? 'Kaynağa git' : 'View source'}
+                          >
+                            <ExternalLink size={12} />
+                          </a>
+                        )}
+                        <a
+                          href={img.url}
+                          download={`cnr_${message.id}_${idx + 1}.jpg`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="hover:text-white transition-colors flex items-center gap-1"
+                          title={t.downloadHighQuality}
+                        >
+                          <Download size={12} />
+                        </a>
+                      </div>
+                    </div>
+                  </motion.div>
+                ))}
+              </div>
             )}
 
             {!isUser && message.sources && message.sources.length > 0 && (
-              <div className={`mt-6 pt-5 border-t border-dashed ${isDark ? 'border-zinc-800' : 'border-zinc-200'}`}>
-                <div className="flex items-center gap-2 mb-4 text-[9px] font-black text-zinc-500 uppercase tracking-[0.3em] opacity-40">
-                  <div className="w-1 h-1 bg-blue-500 rounded-full" />
+              <div className={`mt-5 pt-4 border-t ${isDark ? 'border-white/[0.08]' : 'border-slate-200/80'}`}>
+                <div className={`flex items-center gap-2 mb-3 text-[11px] font-semibold ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}>
                   <span>{t.sourceResources}</span>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -159,10 +209,14 @@ const MessageItem: React.FC<MessageItemProps> = React.memo(({ message, themeColo
                         href={source.web.uri}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className={`group flex items-center gap-2 text-[11px] sm:text-[12px] font-bold ${isDark ? 'bg-zinc-800/40 hover:bg-blue-600/10 border-zinc-800 text-blue-400 hover:border-blue-500/30' : 'bg-zinc-50 hover:bg-zinc-100 border-zinc-200 text-blue-600'} border px-3 py-1.5 sm:px-4 sm:py-2 rounded-xl transition-all max-w-[240px] sm:max-w-[280px] shadow-xs`}
+                        className={`group flex items-center gap-2 text-[11.5px] font-medium border px-3 py-1.5 rounded-xl transition-colors max-w-[260px] ${
+                          isDark
+                            ? 'bg-white/[0.04] hover:bg-blue-500/10 border-white/[0.08] text-blue-400 hover:border-blue-500/30'
+                            : 'bg-slate-50/90 hover:bg-slate-100 border-slate-200/80 text-blue-600'
+                        }`}
                       >
                         <span className="truncate">{source.web?.title || t.sourceResources}</span>
-                        <ExternalLink size={11} className="opacity-40 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all shrink-0" />
+                        <ExternalLink size={11} className="opacity-50 group-hover:opacity-100 transition-opacity shrink-0" />
                       </a>
                     )
                   ))}
@@ -171,17 +225,17 @@ const MessageItem: React.FC<MessageItemProps> = React.memo(({ message, themeColo
             )}
 
             {!isUser && onOpenPresentation && /slayt|sunum|powerpoint|presentation|deck|\.pptx/i.test(message.text) && (
-              <div className={`mt-4 pt-3 border-t ${isDark ? 'border-zinc-800' : 'border-zinc-200'}`}>
-                <div className={`p-3 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                  isDark ? 'bg-amber-500/10 border-amber-500/20 text-amber-300' : 'bg-amber-50 border-amber-200 text-amber-950'
+              <div className={`mt-4 pt-3 border-t ${isDark ? 'border-white/[0.08]' : 'border-slate-200/80'}`}>
+                <div className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  isDark ? 'bg-amber-500/10 border-amber-500/20 text-amber-300' : 'bg-amber-50/80 border-amber-200 text-amber-950'
                 }`}>
                   <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
-                      <Layers size={17} />
+                    <div className="w-8 h-8 rounded-lg bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
+                      <Layers size={16} />
                     </div>
                     <div>
-                      <p className="text-xs font-bold">{language === 'tr' ? 'PowerPoint Sunumu Olarak Aç' : 'Open as PowerPoint Presentation'}</p>
-                      <p className="text-[10px] opacity-80">{language === 'tr' ? 'Slayt Stüdyosunda inceleyin, düzenleyin ve .pptx indirin' : 'Review in Slide Studio, edit and download .pptx'}</p>
+                      <p className="text-xs font-semibold">{language === 'tr' ? 'Sunum Olarak Aç' : 'Open as Presentation'}</p>
+                      <p className="text-[11px] opacity-80">{language === 'tr' ? 'Düzenleyin ve .pptx olarak indirin' : 'Edit slides and download .pptx'}</p>
                     </div>
                   </div>
                   <button
@@ -189,7 +243,7 @@ const MessageItem: React.FC<MessageItemProps> = React.memo(({ message, themeColo
                       const firstLine = message.text.split('\n')[0].replace(/[#*`_]/g, '').trim();
                       onOpenPresentation(firstLine || 'Yeni Sunum');
                     }}
-                    className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-black transition-all shadow-sm shrink-0 self-end sm:self-auto active:scale-95"
+                    className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-black transition-colors shrink-0 self-end sm:self-auto"
                   >
                     {language === 'tr' ? 'Slaytları Görüntüle' : 'View Slides'}
                   </button>
@@ -197,42 +251,58 @@ const MessageItem: React.FC<MessageItemProps> = React.memo(({ message, themeColo
               </div>
             )}
           </div>
-          
+
           {/* Footer Info */}
-          <div className={`flex items-center gap-2.5 sm:gap-4 mt-1.5 sm:mt-2 px-1 sm:px-2 transition-opacity duration-300 ${isDark ? 'text-zinc-500 sm:text-zinc-600 sm:group-hover:text-zinc-400' : 'text-zinc-500 sm:text-zinc-400 sm:group-hover:text-zinc-600'}`}>
-            <span className="text-[10px] font-bold tracking-wider opacity-60">
+          <div className="flex items-center gap-2 sm:gap-3 mt-1.5 px-1 text-zinc-500">
+            <span className="text-[11px] font-medium tabular-nums opacity-70">
               {message.timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
             </span>
-            {!isUser && onSpeak && (
-              <button 
-                onClick={() => onSpeak(message.text)}
-                className={`flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-zinc-800/50 active:scale-95 transition-all ${themeClasses.text} group/btn`}
-                title="Sesli Yanıtı Oynat"
+            {!isUser && (
+              <button
+                onClick={handleCopyMessage}
+                className={`flex items-center gap-1 px-2 py-1 rounded-lg transition-colors text-[11px] font-medium ${
+                  copied
+                    ? 'text-emerald-500 bg-emerald-500/10'
+                    : isDark
+                      ? 'hover:bg-white/[0.06] hover:text-zinc-200'
+                      : 'hover:bg-slate-200/70 hover:text-slate-800'
+                }`}
+                title={language === 'tr' ? 'Kopyala' : 'Copy'}
               >
-                <div className="w-1 h-1 bg-current rounded-full group-hover/btn:animate-ping" />
-                <span className="text-[10px] font-bold uppercase tracking-wider">Audio</span>
+                {copied ? <Check size={12} /> : <Copy size={12} />}
+                <span>{copied ? (language === 'tr' ? 'Kopyalandı' : 'Copied') : (language === 'tr' ? 'Kopyala' : 'Copy')}</span>
               </button>
             )}
-            
+            {!isUser && onSpeak && (
+              <button
+                onClick={() => onSpeak(message.text)}
+                className={`flex items-center gap-1 px-2 py-1 rounded-lg transition-colors ${isDark ? 'hover:bg-white/[0.06]' : 'hover:bg-slate-200/70'} ${themeClasses.text}`}
+                title="Sesli Yanıtı Oynat"
+              >
+                <Volume2 size={12} />
+                <span className="text-[11px] font-medium">{t.audio}</span>
+              </button>
+            )}
+
             {!isUser && onFeedback && (
-              <div className="flex items-center gap-1 ml-auto">
-                <button 
+              <div className="flex items-center gap-0.5 ml-auto">
+                <button
                   onClick={() => onFeedback(message.id, 'useful')}
-                  className={`p-1.5 rounded-lg active:scale-90 transition-all ${message.feedback === 'useful' ? 'text-emerald-500 bg-emerald-500/15' : 'hover:bg-zinc-800/60 hover:text-emerald-400'}`}
+                  className={`p-1.5 rounded-lg transition-colors ${message.feedback === 'useful' ? 'text-emerald-500 bg-emerald-500/15' : isDark ? 'hover:bg-white/[0.06] hover:text-emerald-400' : 'hover:bg-slate-200/70 hover:text-emerald-600'}`}
                   title="Faydalı"
                 >
                   <ThumbsUp size={13} />
                 </button>
-                <button 
+                <button
                   onClick={() => onFeedback(message.id, 'wrong')}
-                  className={`p-1.5 rounded-lg active:scale-90 transition-all ${message.feedback === 'wrong' ? 'text-rose-500 bg-rose-500/15' : 'hover:bg-zinc-800/60 hover:text-rose-400'}`}
+                  className={`p-1.5 rounded-lg transition-colors ${message.feedback === 'wrong' ? 'text-rose-500 bg-rose-500/15' : isDark ? 'hover:bg-white/[0.06] hover:text-rose-400' : 'hover:bg-slate-200/70 hover:text-rose-600'}`}
                   title="Yanlış"
                 >
                   <ThumbsDown size={13} />
                 </button>
-                <button 
+                <button
                   onClick={() => onFeedback(message.id, 'improve')}
-                  className={`p-1.5 rounded-lg active:scale-90 transition-all ${message.feedback === 'improve' ? 'text-amber-500 bg-amber-500/15' : 'hover:bg-zinc-800/60 hover:text-amber-400'}`}
+                  className={`p-1.5 rounded-lg transition-colors ${message.feedback === 'improve' ? 'text-amber-500 bg-amber-500/15' : isDark ? 'hover:bg-white/[0.06] hover:text-amber-400' : 'hover:bg-slate-200/70 hover:text-amber-600'}`}
                   title="İyileştirilebilir"
                 >
                   <RefreshCcw size={13} />

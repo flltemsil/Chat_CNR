@@ -1,8 +1,8 @@
-export const APP_VERSION = "2.4.0";
-export const APP_RELEASE_DATE = "2026-09-21";
+export const APP_VERSION = "3.1.0";
+export const APP_RELEASE_DATE = "2026-12-06";
 export const APP_RELEASE_NOTES = [
-  "Mobil & masaüstü konumlandırma ve dokunmatik kontroller uçtan uca optimize edildi.",
-  "Tüm kullanıcılar (Ücretsiz & Pro) için kesintisiz canlı güncelleme ve anlık bildirim sistemi.",
-  "APK ve web önbellek kilitlemesini önleyen otomatik Cache-Busting altyapısı.",
-  "Google Arama, Hey CNR sesli asistan ve akıllı profil hafızası performans geliştirmeleri."
+  "Çoklu API anahtarı havuzu, akıllı kota soğutma ve izole CNR APEX motoru eklendi.",
+  "\"Hey CNR\" sürekli sesli uyandırma, anında sesli onay ve yerel Masaüstü/Android cihaz köprüsü devreye alındı.",
+  "Google arama yedek akışı ve birebir eşleşen sohbet içi görsel bulma motoru iyileştirildi.",
+  "Yumuşak cam efektli CNR çalışma alanı ve kurucu kodlama stüdyosu güncellendi."
 ];

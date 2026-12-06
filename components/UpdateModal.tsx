@@ -25,12 +25,12 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 
   const isDark = theme === 'dark';
   const targetVersion = updateInfo.version || APP_VERSION;
-  const notes = updateInfo.releaseNotes && updateInfo.releaseNotes.length > 0 
-    ? updateInfo.releaseNotes 
+  const notes = updateInfo.releaseNotes && updateInfo.releaseNotes.length > 0
+    ? updateInfo.releaseNotes
     : [
         isTr ? 'Arayüz ve dokunmatik kontroller güncellendi.' : 'UI and touch controls updated.',
-        isTr ? 'Tüm kullanıcılar için performans ve kararlılık artırıldı.' : 'Enhanced performance and stability for all users.',
-        isTr ? 'Önbellek optimizasyonu yapıldı.' : 'Cache and offline handling optimized.'
+        isTr ? 'Performans ve kararlılık iyileştirildi.' : 'Performance and stability improved.',
+        isTr ? 'Önbellek yönetimi optimize edildi.' : 'Cache handling optimized.'
       ];
 
   const handleUpdate = async () => {
@@ -44,94 +44,90 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[250] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-300">
+    <div className="fixed inset-0 z-[250] flex items-center justify-center p-4 bg-black/70 backdrop-blur-md">
       <div
-        className={`w-full max-w-md border rounded-3xl p-6 shadow-2xl flex flex-col relative overflow-hidden ${
-          isDark ? 'bg-[#121212] border-blue-500/30 text-white' : 'bg-white border-blue-500/20 text-zinc-900'
+        className={`w-full max-w-md border rounded-3xl p-6 shadow-2xl flex flex-col relative overflow-hidden backdrop-blur-2xl ${
+          isDark ? 'bg-[#10141f]/90 border-white/[0.09] text-white' : 'bg-white/92 border-slate-200/90 text-slate-900'
         }`}
       >
-        {/* Subtle accent glow */}
-        <div className="absolute top-0 right-0 w-48 h-48 bg-blue-500/10 blur-[60px] rounded-full pointer-events-none" />
-
-        <div className="flex items-start justify-between mb-4 relative z-10">
+        <div className="flex items-start justify-between mb-4">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-lg shadow-blue-500/25 shrink-0">
-              <Sparkles size={24} />
+            <div className="w-11 h-11 rounded-2xl bg-blue-600/15 border border-blue-500/25 flex items-center justify-center text-blue-500 shrink-0">
+              <Sparkles size={20} />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30">
-                  {isTr ? 'Canlı Güncelleme' : 'Live Update'}
-                </span>
-                <span className="text-xs font-bold text-zinc-400">
-                  v{APP_VERSION} → <strong className="text-white">v{targetVersion}</strong>
+              <div className={`flex items-center gap-2 text-xs ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}>
+                <span className="font-semibold text-blue-500">{isTr ? 'Güncelleme' : 'Update'}</span>
+                <span>·</span>
+                <span className="tabular-nums font-mono">
+                  v{APP_VERSION} → <strong className={isDark ? 'text-white' : 'text-slate-900'}>v{targetVersion}</strong>
                 </span>
               </div>
-              <h2 className="text-lg font-black mt-1">
-                {isTr ? 'Yeni Sürüm Yayınlandı!' : 'New Version Released!'}
+              <h2 className="text-lg font-bold mt-0.5">
+                {isTr ? 'Yeni Sürüm Hazır' : 'New Version Ready'}
               </h2>
             </div>
           </div>
           <button
             onClick={onClose}
-            className={`p-1.5 rounded-xl transition-all ${
-              isDark ? 'text-zinc-400 hover:bg-zinc-800' : 'text-zinc-500 hover:bg-zinc-100'
+            className={`p-1.5 rounded-xl transition-colors ${
+              isDark ? 'text-zinc-400 hover:bg-white/[0.06]' : 'text-slate-500 hover:bg-slate-100'
             }`}
           >
             <X size={18} />
           </button>
         </div>
 
-        <p className={`text-xs leading-relaxed mb-4 ${isDark ? 'text-zinc-400' : 'text-zinc-600'}`}>
-          {isTr 
-            ? 'CNR en son sürümüyle yenilendi. Bu güncelleme web, mobil ve APK kullanıcılarının tamamına (Ücretsiz & PRO) yöneliktir.' 
-            : 'CNR has been updated with the latest release. This update is for all users (Free & PRO) across web, mobile, and APK.'}
+        <p className={`text-xs leading-relaxed mb-4 ${isDark ? 'text-zinc-400' : 'text-slate-600'}`}>
+          {isTr
+            ? 'CNR güncel sürümüyle yenilendi. Web ve mobil oturumlarda güncel deneyimi kullanmak için yenileyebilirsiniz.'
+            : 'CNR has been updated with the latest release. Refresh to apply the latest changes.'}
         </p>
 
         {/* Release notes */}
         <div
           className={`border rounded-2xl p-4 mb-5 space-y-2.5 max-h-48 overflow-y-auto custom-scrollbar ${
-            isDark ? 'bg-zinc-900/80 border-zinc-800' : 'bg-zinc-50 border-zinc-200'
+            isDark ? 'bg-white/[0.03] border-white/[0.08]' : 'bg-slate-50/85 border-slate-200'
           }`}
         >
-          <div className="text-[11px] font-bold text-blue-400 uppercase tracking-widest flex items-center gap-1.5">
+          <div className="text-xs font-semibold text-blue-500 flex items-center gap-1.5">
             <CheckCircle2 size={13} />
-            {isTr ? 'Öne Çıkan Değişiklikler' : 'Highlights & Changes'}
+            {isTr ? 'Değişiklik Notları' : 'Release Notes'}
           </div>
           {notes.map((note, idx) => (
             <div key={idx} className="flex items-start gap-2 text-xs">
               <span className="text-blue-500 font-bold shrink-0 mt-0.5">•</span>
-              <span className={isDark ? 'text-zinc-300' : 'text-zinc-700'}>{note}</span>
+              <span className={isDark ? 'text-zinc-300' : 'text-slate-700'}>{note}</span>
             </div>
           ))}
         </div>
 
         {/* Action Buttons */}
-        <div className="flex flex-col sm:flex-row gap-2.5 relative z-10">
+        <div className="flex flex-col sm:flex-row gap-2.5">
           <button
             onClick={handleUpdate}
             disabled={isUpdating}
-            className="flex-1 py-3 px-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white rounded-xl text-sm font-bold shadow-lg shadow-blue-500/25 flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-50"
+            className="flex-1 py-2.5 px-4 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-sm font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
           >
             {isUpdating ? (
               <>
-                <RefreshCw size={16} className="animate-spin" />
-                <span>{isTr ? 'Önbellek Temizleniyor...' : 'Updating Caches...'}</span>
+                <RefreshCw size={15} className="animate-spin" />
+                <span>{isTr ? 'Yenileniyor...' : 'Updating...'}</span>
               </>
             ) : (
               <>
-                <span>{isTr ? 'Şimdi Güncelle ve Yenile' : 'Update & Refresh Now'}</span>
-                <ArrowRight size={16} />
+                <span>{isTr ? 'Şimdi Güncelle' : 'Update Now'}</span>
+                <ArrowRight size={15} />
               </>
             )}
           </button>
           <button
             onClick={onClose}
             disabled={isUpdating}
-            className={`py-3 px-4 rounded-xl text-sm font-semibold transition-all border ${
-              isDark 
-                ? 'bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300 border-zinc-700' 
-                : 'bg-zinc-100 hover:bg-zinc-200 text-zinc-700 border-zinc-300'
+            className={`py-2.5 px-4 rounded-xl text-sm font-semibold transition-colors border ${
+              isDark
+                ? 'bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 border-white/[0.08]'
+                : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
             }`}
           >
             {isTr ? 'Daha Sonra' : 'Later'}

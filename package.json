@@ -1,7 +1,7 @@
 {
   "name": "cnr-ai",
   "private": true,
-  "version": "0.0.0",
+  "version": "3.1.0",
   "type": "module",
   "scripts": {
     "dev": "tsx api/index.ts",
@@ -14,7 +14,7 @@
     "build:ios": "vite build && npx cap sync ios"
   },
   "dependencies": {
-    "@google/genai": "^1.50.1",
+    "@google/genai": "^3.6.1",
     "@google/generative-ai": "^0.24.1",
     "@types/express": "^5.0.6",
     "express": "^4.21.2",

@@ -9,6 +9,7 @@ interface CameraModalProps {
 }
 
 export const CameraModal: React.FC<CameraModalProps> = ({ isOpen, onClose, onCapture, theme }) => {
+  const isDark = theme === 'dark';
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
@@ -56,7 +57,6 @@ export const CameraModal: React.FC<CameraModalProps> = ({ isOpen, onClose, onCap
       const ctx = canvas.getContext('2d');
       if (ctx) {
         if (facingMode === 'user') {
-          // Mirror image for front camera
           ctx.translate(canvas.width, 0);
           ctx.scale(-1, 1);
         }
@@ -71,25 +71,27 @@ export const CameraModal: React.FC<CameraModalProps> = ({ isOpen, onClose, onCap
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/90 p-4 backdrop-blur-sm animate-in fade-in">
-      <div className={`w-full max-w-lg rounded-3xl overflow-hidden flex flex-col ${theme === 'dark' ? 'bg-[#121212] border border-zinc-800' : 'bg-white border border-zinc-200'}`}>
-        <div className={`flex items-center justify-between p-4 border-b ${theme === 'dark' ? 'border-zinc-800' : 'border-zinc-200'}`}>
-          <h2 className={`font-bold flex items-center gap-2 ${theme === 'dark' ? 'text-white' : 'text-zinc-900'}`}>
-            <Camera size={20} />
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4 backdrop-blur-md">
+      <div className={`w-full max-w-lg rounded-3xl overflow-hidden flex flex-col border backdrop-blur-2xl shadow-2xl ${
+        isDark ? 'bg-[#10141f]/90 border-white/[0.09]' : 'bg-white/95 border-slate-200'
+      }`}>
+        <div className={`flex items-center justify-between p-4 border-b ${isDark ? 'border-white/[0.07]' : 'border-slate-200/80'}`}>
+          <h2 className={`font-bold text-sm flex items-center gap-2 ${isDark ? 'text-white' : 'text-slate-900'}`}>
+            <Camera size={18} />
             Kamera
           </h2>
-          <button onClick={onClose} className={`p-2 rounded-xl transition-all ${theme === 'dark' ? 'text-zinc-400 hover:bg-zinc-800' : 'text-zinc-500 hover:bg-zinc-100'}`}>
-            <X size={20} />
+          <button onClick={onClose} className={`p-2 rounded-xl transition-colors ${isDark ? 'text-zinc-400 hover:bg-white/[0.06]' : 'text-slate-500 hover:bg-slate-100'}`}>
+            <X size={18} />
           </button>
         </div>
-        
+
         <div className="relative aspect-[4/3] bg-black">
           {error ? (
             <div className="absolute inset-0 flex items-center justify-center text-red-400 text-sm text-center p-4">
               {error}
             </div>
           ) : (
-            <video 
+            <video
               ref={videoRef}
               autoPlay
               playsInline
@@ -99,25 +101,25 @@ export const CameraModal: React.FC<CameraModalProps> = ({ isOpen, onClose, onCap
           <canvas ref={canvasRef} className="hidden" />
         </div>
 
-        <div className={`p-4 flex items-center justify-center gap-4 ${theme === 'dark' ? 'bg-zinc-900/50' : 'bg-zinc-50'}`}>
-          <button 
+        <div className={`p-4 flex items-center justify-center gap-4 ${isDark ? 'bg-black/30' : 'bg-slate-50/80'}`}>
+          <button
             type="button"
             onClick={() => setFacingMode(prev => prev === 'user' ? 'environment' : 'user')}
-            className={`p-4 rounded-full transition-all ${theme === 'dark' ? 'bg-zinc-800 text-white hover:bg-zinc-700' : 'bg-zinc-200 text-zinc-900 hover:bg-zinc-300'}`}
+            className={`p-3.5 rounded-full transition-colors ${isDark ? 'bg-white/[0.08] text-white hover:bg-white/[0.14]' : 'bg-slate-200 text-slate-900 hover:bg-slate-300'}`}
           >
-            <RefreshCw size={24} />
+            <RefreshCw size={20} />
           </button>
-          
-          <button 
+
+          <button
             type="button"
             onClick={handleCapture}
             disabled={!!error || !stream}
-            className="w-20 h-20 rounded-full border-4 border-zinc-400 flex items-center justify-center p-1 cursor-pointer disabled:opacity-50"
+            className="w-16 h-16 rounded-full border-4 border-zinc-400 flex items-center justify-center p-1 cursor-pointer disabled:opacity-50"
           >
             <div className="w-full h-full bg-white rounded-full hover:scale-95 transition-transform" />
           </button>
-          
-          <div className="w-[56px]" />
+
+          <div className="w-[48px]" />
         </div>
       </div>
     </div>
