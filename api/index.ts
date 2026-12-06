@@ -2082,9 +2082,105 @@ app.post("/api/system/verify-google", requireFounder, async (req, res) => {
   });
 });
 
+// Server-side Asynchronous Background Job Runner (completes even if browser tab closes or sleeps)
+interface ServerBackgroundJob {
+  id: string;
+  prompt: string;
+  model: string;
+  status: "queued" | "running" | "completed" | "failed";
+  resultText?: string;
+  error?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+const backgroundJobsStore = new Map<string, ServerBackgroundJob>();
+
+app.post("/api/background-jobs", async (req, res) => {
+  const { prompt, language = "tr", model = "cnr" } = req.body || {};
+  const cleanPrompt = typeof prompt === "string" ? prompt.trim() : "";
+  if (!cleanPrompt) {
+    return res.status(400).json({ error: "Görev metni gereklidir." });
+  }
+
+  const keys = orderKeysForRotation(getChatCNRKeys(), "background_job");
+  if (keys.length === 0) {
+    return res.status(400).json({ error: "API_KEY_MISSING" });
+  }
+
+  const id = `job_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  const job: ServerBackgroundJob = {
+    id,
+    prompt: cleanPrompt,
+    model: String(model || "cnr"),
+    status: "running",
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  backgroundJobsStore.set(id, job);
+
+  // Evict oldest jobs beyond 50
+  if (backgroundJobsStore.size > 50) {
+    const oldestKey = backgroundJobsStore.keys().next().value;
+    if (oldestKey) backgroundJobsStore.delete(oldestKey);
+  }
+
+  // Run asynchronously without blocking HTTP response
+  (async () => {
+    const candidateModels = resolveChatModelCandidates(job.model, false);
+    for (const key of keys) {
+      try {
+        const ai = createGenAIClient(key);
+        const sysInstruction =
+          language === "tr"
+            ? "Sen CNR arka plan görev yürütücüsüsün. Kullanıcının isteğini net, doğru ve eksiksiz şekilde yanıtla."
+            : "You are the CNR background task runner. Complete the user's request clearly and accurately.";
+        const response = await generateContentWithModelFallback(ai, {
+          model: candidateModels[0] || PRIMARY_FLASH_MODEL,
+          modelList: candidateModels,
+          thinkingMode: job.model === "cnr-pro" ? "deep" : "fast",
+          contents: [{ role: "user", parts: [{ text: cleanPrompt }] }],
+          config: { systemInstruction: sysInstruction },
+        });
+        markKeyHealthy(key);
+        job.status = "completed";
+        job.resultText = response.text || "";
+        job.updatedAt = Date.now();
+        return;
+      } catch (err: any) {
+        if (isKeyAuthOrQuotaError(err)) markKeyFailure(key, err);
+      }
+    }
+    job.status = "failed";
+    job.error = language === "tr" ? "Arka plan görevi tamamlanamadı." : "Background job failed.";
+    job.updatedAt = Date.now();
+  })();
+
+  return res.status(202).json({
+    id: job.id,
+    status: job.status,
+    createdAt: job.createdAt,
+  });
+});
+
+app.get("/api/background-jobs", (req, res) => {
+  const jobs = Array.from(backgroundJobsStore.values())
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, 25);
+  return res.json({ jobs });
+});
+
+app.get("/api/background-jobs/:id", (req, res) => {
+  const job = backgroundJobsStore.get(String(req.params.id || ""));
+  if (!job) {
+    return res.status(404).json({ error: "Arka plan görevi bulunamadı." });
+  }
+  return res.json(job);
+});
+
 // Fast Structured Device / Voice Intent Classifier for "Hey CNR"
 app.post("/api/device-intent", async (req, res) => {
-  const { command, language = "tr", bridgeConnected = false } = req.body;
+  const { command, language = "tr", bridgeConnected = false, installedApps = [] } = req.body;
   if (!command || typeof command !== "string" || !command.trim()) {
     return res.status(400).json({ error: "Komut metni gereklidir." });
   }
@@ -2094,43 +2190,57 @@ app.post("/api/device-intent", async (req, res) => {
     return res.status(400).json({ error: "API_KEY_MISSING" });
   }
 
+  const safeInstalledList = Array.isArray(installedApps)
+    ? installedApps.map((a) => String(a).trim()).filter(Boolean).slice(0, 60)
+    : [];
+
   const intentSchema = {
     type: Type.OBJECT,
     properties: {
       action: {
         type: Type.STRING,
-        description: "One of: open_url, search_youtube, search_google, open_maps, open_app, set_timer, media_control, volume_control, workspace_action, chat_fallback"
+        description:
+          "One of: open_url, search_youtube, search_google, open_maps, open_app, focus_app, close_app, window_control, set_timer, media_control, volume_control, system_action, workspace_action, chat_fallback"
       },
       url: { type: Type.STRING, description: "Safe https:// URL when opening a website or search." },
-      appName: { type: Type.STRING, description: "Normalized app identifier: youtube, spotify, whatsapp, maps, gmail, github, calculator, notepad, terminal, settings, browser, music" },
+      appName: { type: Type.STRING, description: "Normalized app name or discovered desktop app name (e.g. youtube, spotify, discord, vscode, calculator, notepad, terminal, settings, whatsapp)" },
       query: { type: Type.STRING, description: "Search query or topic if applicable." },
       timerSeconds: { type: Type.INTEGER, description: "Duration in seconds when action is set_timer." },
       mediaCommand: { type: Type.STRING, description: "play_pause, next, prev, stop" },
       volumeCommand: { type: Type.STRING, description: "up, down, mute" },
+      windowCommand: { type: Type.STRING, description: "minimize, maximize, close, focus_cnr" },
+      systemCommand: { type: Type.STRING, description: "lock_screen, screenshot" },
       workspaceCommand: { type: Type.STRING, description: "new_chat, dark_theme, light_theme, founder_studio, mute_voice" },
       spokenReply: { type: Type.STRING, description: "Short natural confirmation in user language (3-7 words)." },
-      requiresBridge: { type: Type.BOOLEAN, description: "True only if desktop OS volume, media keys, or local desktop app launch is needed." }
+      requiresBridge: { type: Type.BOOLEAN, description: "True if OS app discovery/launch, window, volume, media, or system action is needed." }
     },
     required: ["action", "spokenReply", "requiresBridge"]
   };
 
-  const promptText = `Kullanıcının sesli komutu (${language}): "${command.trim()}"
-Yerel masaüstü/Android köprüsü bağlı mı: ${bridgeConnected ? "Evet" : "Hayır"}
+  const appsHint = safeInstalledList.length > 0
+    ? `\nCihazda keşfedilen yüklü uygulamalar: ${safeInstalledList.join(", ")}`
+    : "";
 
-Görevin: Kullanıcının sesli komutunu en doğru cihaz/tarayıcı eylemine çevirmek.
+  const promptText = `Kullanıcının sesli komutu (${language}): "${command.trim()}"
+Yerel masaüstü/Android köprüsü bağlı mı: ${bridgeConnected ? "Evet" : "Hayır"}${appsHint}
+
+Görevin: Kullanıcının sesli komutunu en doğru cihaz, uygulama, pencere veya tarayıcı eylemine çevirmek.
 Kurallar:
 - "YouTube'a gir / YouTube aç" -> action: "open_url", url: "https://www.youtube.com", appName: "youtube", requiresBridge: false
 - "YouTube'da X aç / ara / çal" -> action: "search_youtube", query: "X", url: "https://www.youtube.com/results?search_query=...", appName: "youtube", requiresBridge: false
 - "Google'da X ara" -> action: "search_google", query: "X", url: "https://www.google.com/search?q=...", requiresBridge: false
 - "Haritalarda X / yol tarifi" -> action: "open_maps", query: "X", url: "https://www.google.com/maps/search/?api=1&query=...", requiresBridge: false
-- "Spotify aç / Spotify'da X" -> action: "open_url" (veya köprü varsa open_app), url: "https://open.spotify.com/search/...", appName: "spotify"
-- "WhatsApp aç" -> action: "open_url", url: "https://web.whatsapp.com", appName: "whatsapp"
-- "X dakika/saniye alarm / zamanlayıcı kur" -> action: "set_timer", timerSeconds: sayı
-- "Sesi aç/kıs/kapat" -> action: "volume_control", volumeCommand: "up"|"down"|"mute", requiresBridge: true
-- "Hesap makinesi / not defteri / terminal aç" -> action: "open_app", appName: "calculator"|"notepad"|"terminal", requiresBridge: true
+- Yüklü bir uygulamayı açma (örn: Discord, Steam, VS Code, Photoshop, Hesap Makinesi, Not Defteri, Spotify, Terminal) -> action: "open_app", appName: "<uygulama adı>", requiresBridge: true
+- Uygulamayı kapatma (örn: "Spotify'ı kapat", "Discord kapat") -> action: "close_app", appName: "<uygulama adı>", requiresBridge: true
+- Uygulamayı öne alma ("Spotify'a geç", "CNR'ı aç/öne al") -> action: "focus_app" veya window_control (focus_cnr), requiresBridge: true
+- Pencere kontrolü ("pencereyi küçült/büyüt/kapat") -> action: "window_control", windowCommand: "minimize"|"maximize"|"close"|"focus_cnr", requiresBridge: true
+- Medya kontrolü ("müziği durdur/oynat", "sonraki şarkı", "önceki şarkı") -> action: "media_control", mediaCommand: "play_pause"|"next"|"prev"|"stop", requiresBridge: true
+- Ses kontrolü ("sesi aç/kıs/kapat") -> action: "volume_control", volumeCommand: "up"|"down"|"mute", requiresBridge: true
+- Sistem eylemleri ("ekranı kilitle", "ekran görüntüsü al") -> action: "system_action", systemCommand: "lock_screen"|"screenshot", requiresBridge: true
+- "X dakika/saniye zamanlayıcı/alarm kur" -> action: "set_timer", timerSeconds: sayı
 - "Karanlık mod / açık mod / yeni sohbet / kod stüdyosu" -> action: "workspace_action"
-- Eğer cihaz komutu değil normal bir soru ise -> action: "chat_fallback".
-spokenReply her zaman kullanıcının dilinde kısa, doğal bir onay cümlesi olsun (örn. "YouTube açılıyor.").`;
+- Eğer cihaz/uygulama komutu değil normal sohbet sorusu ise -> action: "chat_fallback".
+spokenReply her zaman kullanıcının dilinde kısa, doğal bir onay cümlesi olsun.`;
 
   for (const key of keys) {
     try {
@@ -2159,56 +2269,184 @@ spokenReply her zaman kullanıcının dilinde kısa, doğal bir onay cümlesi ol
   });
 });
 
-// Downloadable Local Desktop / OS Companion Bridge Script (127.0.0.1:47291)
+// Downloadable Local Desktop / OS Companion Bridge Script v2 (127.0.0.1:47291)
+// Supports dynamic OS installed-app discovery, window control, media keys, system actions, and auto-focusing CNR.
 app.get("/api/device-bridge/script", (req, res) => {
   const rawToken = typeof req.query.token === "string" ? req.query.token.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64) : "";
   const origin = typeof req.query.origin === "string" && /^https?:\/\/[a-zA-Z0-9.:-]+$/i.test(req.query.origin)
     ? req.query.origin
     : "*";
+  const cnrUrl = origin !== "*" ? origin : "http://localhost:3000";
 
   const bridgeScript = `#!/usr/bin/env node
-// CNR Yerel Cihaz Kontrol Koprusu (Windows / macOS / Linux)
+// CNR Yerel Cihaz & Arka Plan Otomasyon Koprusu v2.0 (Windows / macOS / Linux)
 // Kullanim: node cnr-device-bridge.mjs
 
 import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
 import { execFile } from "node:child_process";
 
 const PORT = 47291;
 const HOST = "127.0.0.1";
 const PAIRING_TOKEN = ${JSON.stringify(rawToken || "CNR_BRIDGE_TOKEN")};
 const ALLOWED_ORIGIN = ${JSON.stringify(origin)};
+const CNR_APP_URL = ${JSON.stringify(cnrUrl)};
 
 const SAFE_APP_CATALOG = {
   win32: {
-    youtube: { cmd: "cmd", args: ["/c", "start", "", "https://www.youtube.com"] },
-    spotify: { cmd: "cmd", args: ["/c", "start", "", "spotify:"] },
-    whatsapp: { cmd: "cmd", args: ["/c", "start", "", "whatsapp:"] },
-    calculator: { cmd: "calc.exe", args: [] },
-    notepad: { cmd: "notepad.exe", args: [] },
-    terminal: { cmd: "cmd", args: ["/c", "start", "cmd"] },
-    settings: { cmd: "cmd", args: ["/c", "start", "", "ms-settings:"] },
-    browser: { cmd: "cmd", args: ["/c", "start", "", "https://www.google.com"] },
+    youtube: { name: "YouTube", cmd: "cmd", args: ["/c", "start", "", "https://www.youtube.com"], proc: "chrome.exe" },
+    spotify: { name: "Spotify", cmd: "cmd", args: ["/c", "start", "", "spotify:"], proc: "Spotify.exe" },
+    whatsapp: { name: "WhatsApp", cmd: "cmd", args: ["/c", "start", "", "whatsapp:"], proc: "WhatsApp.exe" },
+    calculator: { name: "Hesap Makinesi", cmd: "calc.exe", args: [], proc: "CalculatorApp.exe" },
+    notepad: { name: "Not Defteri", cmd: "notepad.exe", args: [], proc: "notepad.exe" },
+    terminal: { name: "Terminal", cmd: "cmd", args: ["/c", "start", "cmd"], proc: "WindowsTerminal.exe" },
+    settings: { name: "Ayarlar", cmd: "cmd", args: ["/c", "start", "", "ms-settings:"], proc: "SystemSettings.exe" },
+    browser: { name: "Tarayıcı", cmd: "cmd", args: ["/c", "start", "", "https://www.google.com"], proc: "msedge.exe" },
+    files: { name: "Dosya Gezgini", cmd: "explorer.exe", args: [], proc: "explorer.exe" },
+    cnr: { name: "CNR", cmd: "cmd", args: ["/c", "start", "", CNR_APP_URL], proc: "chrome.exe" },
   },
   darwin: {
-    youtube: { cmd: "open", args: ["https://www.youtube.com"] },
-    spotify: { cmd: "open", args: ["-a", "Spotify"] },
-    whatsapp: { cmd: "open", args: ["-a", "WhatsApp"] },
-    calculator: { cmd: "open", args: ["-a", "Calculator"] },
-    notepad: { cmd: "open", args: ["-a", "Notes"] },
-    terminal: { cmd: "open", args: ["-a", "Terminal"] },
-    settings: { cmd: "open", args: ["x-apple.systempreferences:"] },
-    browser: { cmd: "open", args: ["https://www.google.com"] },
+    youtube: { name: "YouTube", cmd: "open", args: ["https://www.youtube.com"], proc: "Google Chrome" },
+    spotify: { name: "Spotify", cmd: "open", args: ["-a", "Spotify"], proc: "Spotify" },
+    whatsapp: { name: "WhatsApp", cmd: "open", args: ["-a", "WhatsApp"], proc: "WhatsApp" },
+    calculator: { name: "Calculator", cmd: "open", args: ["-a", "Calculator"], proc: "Calculator" },
+    notepad: { name: "Notes", cmd: "open", args: ["-a", "Notes"], proc: "Notes" },
+    terminal: { name: "Terminal", cmd: "open", args: ["-a", "Terminal"], proc: "Terminal" },
+    settings: { name: "System Settings", cmd: "open", args: ["x-apple.systempreferences:"], proc: "System Settings" },
+    browser: { name: "Safari", cmd: "open", args: ["https://www.google.com"], proc: "Safari" },
+    files: { name: "Finder", cmd: "open", args: ["-a", "Finder"], proc: "Finder" },
+    cnr: { name: "CNR", cmd: "open", args: [CNR_APP_URL], proc: "Google Chrome" },
   },
   linux: {
-    youtube: { cmd: "xdg-open", args: ["https://www.youtube.com"] },
-    spotify: { cmd: "xdg-open", args: ["https://open.spotify.com"] },
-    whatsapp: { cmd: "xdg-open", args: ["https://web.whatsapp.com"] },
-    calculator: { cmd: "gnome-calculator", args: [] },
-    notepad: { cmd: "gedit", args: [] },
-    terminal: { cmd: "x-terminal-emulator", args: [] },
-    browser: { cmd: "xdg-open", args: ["https://www.google.com"] },
+    youtube: { name: "YouTube", cmd: "xdg-open", args: ["https://www.youtube.com"], proc: "chrome" },
+    spotify: { name: "Spotify", cmd: "xdg-open", args: ["https://open.spotify.com"], proc: "spotify" },
+    whatsapp: { name: "WhatsApp", cmd: "xdg-open", args: ["https://web.whatsapp.com"], proc: "chrome" },
+    calculator: { name: "Hesap Makinesi", cmd: "gnome-calculator", args: [], proc: "gnome-calculator" },
+    notepad: { name: "Metin Düzenleyici", cmd: "gedit", args: [], proc: "gedit" },
+    terminal: { name: "Terminal", cmd: "x-terminal-emulator", args: [], proc: "gnome-terminal" },
+    files: { name: "Dosyalar", cmd: "xdg-open", args: [os.homedir()], proc: "nautilus" },
+    browser: { name: "Tarayıcı", cmd: "xdg-open", args: ["https://www.google.com"], proc: "firefox" },
+    cnr: { name: "CNR", cmd: "xdg-open", args: [CNR_APP_URL], proc: "chrome" },
   },
 };
+
+function normalizeAppKey(raw) {
+  return String(raw || "")
+    .toLowerCase()
+    .replace(/['’]?(?:u|ü|ı|i|yi|yı|yu|yü|a|e|ya|ye|da|de)?$/i, "")
+    .replace(/[^a-z0-9çğıöşü]+/gi, " ")
+    .trim();
+}
+
+let discoveredApps = [];
+let lastScanAt = 0;
+
+function scanInstalledAppsSync() {
+  const results = [];
+  const seen = new Set();
+  const addEntry = (id, name, launchType, target, procHint) => {
+    const cleanId = id.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+    if (!cleanId || !name || seen.has(cleanId)) return;
+    seen.add(cleanId);
+    results.push({ id: cleanId, name, launchType, target, procHint: procHint || "" });
+  };
+
+  // Seed with built-in catalog
+  const baseCatalog = SAFE_APP_CATALOG[process.platform] || SAFE_APP_CATALOG.linux;
+  for (const [key, item] of Object.entries(baseCatalog)) {
+    addEntry(key, item.name, "catalog", key, item.proc || "");
+  }
+
+  try {
+    if (process.platform === "win32") {
+      const dirs = [
+        path.join(process.env.APPDATA || "", "Microsoft", "Windows", "Start Menu", "Programs"),
+        path.join(process.env.PROGRAMDATA || "", "Microsoft", "Windows", "Start Menu", "Programs"),
+      ].filter(Boolean);
+      const walk = (dir, depth = 0) => {
+        if (depth > 3 || !fs.existsSync(dir)) return;
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            walk(full, depth + 1);
+          } else if (entry.name.toLowerCase().endsWith(".lnk")) {
+            const label = entry.name.replace(/\\.lnk$/i, "").trim();
+            if (!/uninstall|kaldır|readme|help/i.test(label)) {
+              addEntry(label, label, "lnk", full, label + ".exe");
+            }
+          }
+        }
+      };
+      dirs.forEach((d) => walk(d, 0));
+    } else if (process.platform === "darwin") {
+      const dirs = ["/Applications", path.join(os.homedir(), "Applications")];
+      for (const dir of dirs) {
+        if (!fs.existsSync(dir)) continue;
+        for (const entry of fs.readdirSync(dir)) {
+          if (entry.endsWith(".app")) {
+            const label = entry.replace(/\\.app$/i, "");
+            addEntry(label, label, "mac_app", label, label);
+          }
+        }
+      }
+    } else {
+      const dirs = ["/usr/share/applications", path.join(os.homedir(), ".local", "share", "applications")];
+      for (const dir of dirs) {
+        if (!fs.existsSync(dir)) continue;
+        for (const entry of fs.readdirSync(dir)) {
+          if (!entry.endsWith(".desktop")) continue;
+          const desktopId = entry.replace(/\\.desktop$/i, "");
+          try {
+            const content = fs.readFileSync(path.join(dir, entry), "utf-8");
+            if (/NoDisplay=true/i.test(content)) continue;
+            const nameMatch = content.match(/^Name=(.+)$/m);
+            const execMatch = content.match(/^Exec=(.+)$/m);
+            const label = nameMatch ? nameMatch[1].trim() : desktopId;
+            const procBin = execMatch ? execMatch[1].trim().split(/\\s+/)[0].replace(/^.*[\\/]/, "") : desktopId;
+            addEntry(desktopId, label, "desktop", desktopId, procBin);
+          } catch {}
+        }
+      }
+    }
+  } catch {}
+
+  discoveredApps = results.slice(0, 150);
+  lastScanAt = Date.now();
+  return discoveredApps;
+}
+
+scanInstalledAppsSync();
+
+function findAppEntry(query) {
+  if (Date.now() - lastScanAt > 60000) scanInstalledAppsSync();
+  const q = normalizeAppKey(query);
+  if (!q) return null;
+
+  // Exact match on id or name
+  let found = discoveredApps.find(
+    (a) => a.id === q || normalizeAppKey(a.name) === q
+  );
+  if (found) return found;
+
+  // Alias matching for popular apps
+  const aliases = {
+    vscode: "visual studio code",
+    "vs code": "visual studio code",
+    "hesap makinesi": "calculator",
+    "not defteri": "notepad",
+    word: "microsoft word",
+    excel: "microsoft excel",
+    chrome: "google chrome",
+    edge: "microsoft edge",
+  };
+  const mapped = aliases[q] || q;
+  found = discoveredApps.find(
+    (a) => a.id.includes(mapped) || normalizeAppKey(a.name).includes(mapped) || mapped.includes(normalizeAppKey(a.name))
+  );
+  return found || null;
+}
 
 function isSafeHttpsUrl(raw) {
   try {
@@ -2228,6 +2466,45 @@ function openUrlNative(url) {
   } else {
     execFile("xdg-open", [url]);
   }
+  return true;
+}
+
+function launchAppEntry(entry) {
+  if (!entry) return false;
+  if (entry.launchType === "catalog") {
+    const cat = (SAFE_APP_CATALOG[process.platform] || SAFE_APP_CATALOG.linux)[entry.target];
+    if (!cat) return false;
+    execFile(cat.cmd, cat.args);
+    return true;
+  }
+  if (entry.launchType === "lnk" && process.platform === "win32") {
+    execFile("cmd", ["/c", "start", "", entry.target]);
+    return true;
+  }
+  if (entry.launchType === "mac_app" && process.platform === "darwin") {
+    execFile("open", ["-a", entry.target]);
+    return true;
+  }
+  if (entry.launchType === "desktop" && process.platform === "linux") {
+    execFile("gtk-launch", [entry.target]);
+    return true;
+  }
+  return false;
+}
+
+function closeAppEntry(entry) {
+  if (!entry || !entry.procHint) return false;
+  const safeProc = String(entry.procHint).replace(/[^a-zA-Z0-9._ -]/g, "").trim();
+  if (!safeProc) return false;
+  if (process.platform === "win32") {
+    execFile("taskkill", ["/IM", safeProc, "/F"]);
+    return true;
+  }
+  if (process.platform === "darwin") {
+    execFile("osascript", ["-e", \`tell application "\${safeProc}" to quit\`]);
+    return true;
+  }
+  execFile("pkill", ["-x", safeProc]);
   return true;
 }
 
@@ -2259,6 +2536,73 @@ function runVolumeCommand(direction) {
   return false;
 }
 
+function runMediaCommand(mediaCmd) {
+  if (process.platform === "win32") {
+    const keyMap = { play_pause: 179, next: 176, prev: 177, stop: 178 };
+    const code = keyMap[mediaCmd] || 179;
+    execFile("powershell", [
+      "-NoProfile",
+      "-Command",
+      \`$obj = New-Object -ComObject WScript.Shell; $obj.SendKeys([char]\${code})\`
+    ]);
+    return true;
+  }
+  if (process.platform === "darwin") {
+    const verb = mediaCmd === "next" ? "next track" : mediaCmd === "prev" ? "previous track" : mediaCmd === "stop" ? "stop" : "playpause";
+    execFile("osascript", ["-e", \`tell application "Music" to \${verb}\`]);
+    return true;
+  }
+  if (process.platform === "linux") {
+    const arg = mediaCmd === "next" ? "next" : mediaCmd === "prev" ? "previous" : mediaCmd === "stop" ? "stop" : "play-pause";
+    execFile("playerctl", [arg]);
+    return true;
+  }
+  return false;
+}
+
+function runWindowCommand(winCmd) {
+  if (winCmd === "focus_cnr") {
+    return openUrlNative(CNR_APP_URL);
+  }
+  if (process.platform === "win32") {
+    const ps =
+      winCmd === "minimize"
+        ? "$obj = New-Object -ComObject Shell.Application; $obj.MinimizeAll()"
+        : winCmd === "maximize"
+          ? "(New-Object -ComObject Shell.Application).UndoMinimizeALL()"
+          : "(New-Object -ComObject WScript.Shell).SendKeys('%{F4}')";
+    execFile("powershell", ["-NoProfile", "-Command", ps]);
+    return true;
+  }
+  if (process.platform === "darwin") {
+    const sc =
+      winCmd === "minimize"
+        ? 'tell application "System Events" to keystroke "m" using command down'
+        : winCmd === "close"
+          ? 'tell application "System Events" to keystroke "w" using command down'
+          : 'tell application "System Events" to set visible of first process whose frontmost is true to true';
+    execFile("osascript", ["-e", sc]);
+    return true;
+  }
+  return false;
+}
+
+function runSystemAction(sysCmd) {
+  if (sysCmd === "lock_screen") {
+    if (process.platform === "win32") { execFile("rundll32.exe", ["user32.dll,LockWorkStation"]); return true; }
+    if (process.platform === "darwin") { execFile("pmset", ["displaysleepnow"]); return true; }
+    execFile("loginctl", ["lock-session"]);
+    return true;
+  }
+  if (sysCmd === "screenshot") {
+    if (process.platform === "win32") { execFile("cmd", ["/c", "start", "", "ms-screenclip:"]); return true; }
+    if (process.platform === "darwin") { execFile("screencapture", ["-i", path.join(os.homedir(), "Desktop", \`cnr_shot_\${Date.now()}.png\`)]); return true; }
+    execFile("gnome-screenshot", ["-i"]);
+    return true;
+  }
+  return false;
+}
+
 const server = http.createServer((req, res) => {
   const reqOrigin = req.headers.origin || "";
   const corsOrigin = ALLOWED_ORIGIN === "*" ? (reqOrigin || "*") : ALLOWED_ORIGIN;
@@ -2279,7 +2623,22 @@ const server = http.createServer((req, res) => {
 
   if (req.method === "GET" && req.url === "/ping") {
     res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify({ ok: true, platform: process.platform, bridge: "cnr-local-v1" }));
+    return res.end(JSON.stringify({
+      ok: true,
+      platform: process.platform,
+      bridge: "cnr-local-v2",
+      appCount: discoveredApps.length,
+    }));
+  }
+
+  if (req.method === "GET" && req.url === "/apps") {
+    const apps = scanInstalledAppsSync();
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({
+      ok: true,
+      platform: process.platform,
+      apps: apps.map((a) => ({ id: a.id, name: a.name, launchType: a.launchType })),
+    }));
   }
 
   if (req.method === "POST" && req.url === "/execute") {
@@ -2294,19 +2653,35 @@ const server = http.createServer((req, res) => {
           res.writeHead(ok ? 200 : 400, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ ok }));
         }
-        if (action === "open_app") {
-          const catalog = SAFE_APP_CATALOG[process.platform] || SAFE_APP_CATALOG.linux;
-          const entry = catalog[String(payload.appName || "").toLowerCase()];
-          if (!entry) {
-            res.writeHead(400, { "Content-Type": "application/json" });
-            return res.end(JSON.stringify({ ok: false, error: "App not in allowlist" }));
-          }
-          execFile(entry.cmd, entry.args);
-          res.writeHead(200, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ ok: true }));
+        if (action === "open_app" || action === "focus_app") {
+          const entry = findAppEntry(payload.appId || payload.appName || "");
+          const ok = launchAppEntry(entry);
+          res.writeHead(ok ? 200 : 404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok, matchedApp: entry ? entry.name : null }));
+        }
+        if (action === "close_app") {
+          const entry = findAppEntry(payload.appId || payload.appName || "");
+          const ok = closeAppEntry(entry);
+          res.writeHead(ok ? 200 : 404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok, matchedApp: entry ? entry.name : null }));
         }
         if (action === "volume_control") {
           const ok = runVolumeCommand(String(payload.volumeCommand || "up"));
+          res.writeHead(ok ? 200 : 400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok }));
+        }
+        if (action === "media_control") {
+          const ok = runMediaCommand(String(payload.mediaCommand || "play_pause"));
+          res.writeHead(ok ? 200 : 400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok }));
+        }
+        if (action === "window_control") {
+          const ok = runWindowCommand(String(payload.windowCommand || "focus_cnr"));
+          res.writeHead(ok ? 200 : 400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok }));
+        }
+        if (action === "system_action") {
+          const ok = runSystemAction(String(payload.systemCommand || "screenshot"));
           res.writeHead(ok ? 200 : 400, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ ok }));
         }
@@ -2325,13 +2700,198 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(\`[CNR Cihaz Koprusu] http://\${HOST}:\${PORT} uzerinde hazir (Platform: \${process.platform})\`);
+  console.log(\`[CNR Cihaz Koprusu v2] http://\${HOST}:\${PORT} uzerinde hazir · \${discoveredApps.length} uygulama kesfedildi\`);
 });
 `;
 
   res.setHeader("Content-Type", "application/javascript; charset=utf-8");
   res.setHeader("Content-Disposition", 'attachment; filename="cnr-device-bridge.mjs"');
   res.send(bridgeScript);
+});
+
+// OS Autostart Background Service Installer (Windows / macOS / Linux)
+app.get("/api/device-bridge/autostart", (req, res) => {
+  const osType = String(req.query.os || "windows").toLowerCase();
+  if (osType === "windows") {
+    const bat = `@echo off
+echo CNR Arka Plan Koprusu baslangica ekleniyor...
+set "SCRIPT_PATH=%~dp0cnr-device-bridge.mjs"
+if not exist "%SCRIPT_PATH%" (
+  echo Lutfen cnr-device-bridge.mjs dosyasini bu klasore koyun.
+  pause
+  exit /b 1
+)
+schtasks /Create /TN "CNRDeviceBridge" /TR "node \\"%SCRIPT_PATH%\\"" /SC ONLOGON /F
+start "" /B node "%SCRIPT_PATH%"
+echo CNR Arka Plan Servisi kuruldu ve baslatildi!
+pause
+`;
+    res.setHeader("Content-Type", "application/x-bat; charset=utf-8");
+    res.setHeader("Content-Disposition", 'attachment; filename="cnr-autostart-windows.bat"');
+    return res.send(bat);
+  }
+
+  const sh = `#!/usr/bin/env bash
+set -e
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+BRIDGE_JS="$SCRIPT_DIR/cnr-device-bridge.mjs"
+NODE_BIN="$(command -v node)"
+if [ ! -f "$BRIDGE_JS" ]; then
+  echo "cnr-device-bridge.mjs bulunamadi: $BRIDGE_JS"
+  exit 1
+fi
+
+if [ "$(uname)" = "Darwin" ]; then
+  PLIST="$HOME/Library/LaunchAgents/com.cnr.devicebridge.plist"
+  mkdir -p "$HOME/Library/LaunchAgents"
+  cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.cnr.devicebridge</string>
+  <key>ProgramArguments</key><array><string>$NODE_BIN</string><string>$BRIDGE_JS</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict></plist>
+EOF
+  launchctl unload "$PLIST" 2>/dev/null || true
+  launchctl load "$PLIST"
+  echo "macOS CNR arka plan servisi baslatildi."
+else
+  UNIT_DIR="$HOME/.config/systemd/user"
+  mkdir -p "$UNIT_DIR"
+  cat > "$UNIT_DIR/cnr-device-bridge.service" <<EOF
+[Unit]
+Description=CNR Device Automation Bridge
+After=network.target
+
+[Service]
+ExecStart=$NODE_BIN $BRIDGE_JS
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+EOF
+  systemctl --user daemon-reload
+  systemctl --user enable --now cnr-device-bridge.service
+  echo "Linux systemd CNR arka plan servisi baslatildi."
+fi
+`;
+  res.setHeader("Content-Type", "text/x-shellscript; charset=utf-8");
+  res.setHeader("Content-Disposition", 'attachment; filename="cnr-autostart-unix.sh"');
+  return res.send(sh);
+});
+
+// Downloadable Android / Termux Companion Bridge Script (127.0.0.1:47291)
+app.get("/api/device-bridge/android-companion", (req, res) => {
+  const rawToken = typeof req.query.token === "string" ? req.query.token.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64) : "";
+  const origin = typeof req.query.origin === "string" && /^https?:\/\/[a-zA-Z0-9.:-]+$/i.test(req.query.origin)
+    ? req.query.origin
+    : "*";
+  const cnrUrl = origin !== "*" ? origin : "https://chat-cnr.vercel.app";
+
+  const androidScript = `#!/usr/bin/env node
+// CNR Android / Termux Arka Plan Koprusu (pkg install nodejs termux-api)
+// Kullanim: termux-wake-lock && node cnr-android-bridge.mjs
+
+import http from "node:http";
+import { execFile } from "node:child_process";
+
+const PORT = 47291;
+const HOST = "127.0.0.1";
+const PAIRING_TOKEN = ${JSON.stringify(rawToken || "CNR_BRIDGE_TOKEN")};
+const ALLOWED_ORIGIN = ${JSON.stringify(origin)};
+const CNR_APP_URL = ${JSON.stringify(cnrUrl)};
+
+const ANDROID_PACKAGES = [
+  { id: "youtube", name: "YouTube", pkg: "com.google.android.youtube" },
+  { id: "spotify", name: "Spotify", pkg: "com.spotify.music" },
+  { id: "whatsapp", name: "WhatsApp", pkg: "com.whatsapp" },
+  { id: "instagram", name: "Instagram", pkg: "com.instagram.android" },
+  { id: "maps", name: "Google Haritalar", pkg: "com.google.android.apps.maps" },
+  { id: "gmail", name: "Gmail", pkg: "com.google.android.gm" },
+  { id: "chrome", name: "Chrome", pkg: "com.android.chrome" },
+  { id: "settings", name: "Ayarlar", intent: "android.settings.SETTINGS" },
+  { id: "camera", name: "Kamera", intent: "android.media.action.IMAGE_CAPTURE" },
+  { id: "cnr", name: "CNR", url: CNR_APP_URL },
+];
+
+const server = http.createServer((req, res) => {
+  const reqOrigin = req.headers.origin || "";
+  const corsOrigin = ALLOWED_ORIGIN === "*" ? (reqOrigin || "*") : ALLOWED_ORIGIN;
+  res.setHeader("Access-Control-Allow-Origin", corsOrigin);
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
+
+  const auth = req.headers.authorization || "";
+  if (PAIRING_TOKEN && auth !== "Bearer " + PAIRING_TOKEN) {
+    res.writeHead(401, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: false }));
+  }
+
+  if (req.method === "GET" && req.url === "/ping") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: true, platform: "android-termux", bridge: "cnr-android-v2", appCount: ANDROID_PACKAGES.length }));
+  }
+
+  if (req.method === "GET" && req.url === "/apps") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: true, platform: "android-termux", apps: ANDROID_PACKAGES.map((a) => ({ id: a.id, name: a.name, launchType: "android" })) }));
+  }
+
+  if (req.method === "POST" && req.url === "/execute") {
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 16384) req.destroy(); });
+    req.on("end", () => {
+      try {
+        const p = JSON.parse(body || "{}");
+        const act = String(p.action || "");
+        if ((act === "open_url" || act === "search_youtube" || act === "search_google" || act === "open_maps") && /^https?:\\/\\//i.test(String(p.url || ""))) {
+          execFile("termux-open-url", [String(p.url)]);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok: true }));
+        }
+        if (act === "open_app" || act === "focus_app") {
+          const q = String(p.appId || p.appName || "").toLowerCase();
+          const entry = ANDROID_PACKAGES.find((a) => a.id === q || a.name.toLowerCase().includes(q));
+          if (!entry) { res.writeHead(404); return res.end(JSON.stringify({ ok: false })); }
+          if (entry.url) execFile("termux-open-url", [entry.url]);
+          else if (entry.intent) execFile("am", ["start", "-a", entry.intent]);
+          else if (entry.pkg) execFile("monkey", ["-p", entry.pkg, "-c", "android.intent.category.LAUNCHER", "1"]);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok: true, matchedApp: entry.name }));
+        }
+        if (act === "volume_control") {
+          const dir = String(p.volumeCommand || "up");
+          if (dir === "mute") execFile("termux-volume", ["music", "0"]);
+          else execFile("termux-volume", ["music", dir === "up" ? "11" : "4"]);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok: true }));
+        }
+        if (act === "window_control" && p.windowCommand === "focus_cnr") {
+          execFile("termux-open-url", [CNR_APP_URL]);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok: true }));
+        }
+        res.writeHead(400); return res.end(JSON.stringify({ ok: false }));
+      } catch {
+        res.writeHead(400); return res.end(JSON.stringify({ ok: false }));
+      }
+    });
+    return;
+  }
+  res.writeHead(404); res.end();
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(\`[CNR Android Koprusu] http://\${HOST}:\${PORT} hazir.\`);
+});
+`;
+  res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+  res.setHeader("Content-Disposition", 'attachment; filename="cnr-android-bridge.mjs"');
+  return res.send(androidScript);
 });
 
 // Vercel handles serving static files automatically, but for local container execution we start standard server.

@@ -4,20 +4,50 @@ export type DeviceActionType =
   | "search_google"
   | "open_maps"
   | "open_app"
+  | "focus_app"
+  | "close_app"
+  | "window_control"
   | "set_timer"
   | "media_control"
   | "volume_control"
+  | "system_action"
   | "workspace_action"
   | "chat_fallback";
+
+export interface DiscoveredAppEntry {
+  id: string;
+  name: string;
+  launchType?: string;
+}
+
+export type AppPermissionStatus = "always_allow" | "denied";
+
+export interface AppPermissionRule {
+  key: string;
+  label: string;
+  status: AppPermissionStatus;
+  updatedAt: number;
+}
+
+export interface PendingPermissionPrompt {
+  key: string;
+  appLabel: string;
+  actionLabel: string;
+  intent: DeviceIntentResult;
+  rawCommand: string;
+}
 
 export interface DeviceIntentResult {
   action: DeviceActionType;
   url?: string;
   appName?: string;
+  appId?: string;
   query?: string;
   timerSeconds?: number;
   mediaCommand?: string;
   volumeCommand?: "up" | "down" | "mute";
+  windowCommand?: "minimize" | "maximize" | "close" | "focus_cnr";
+  systemCommand?: "lock_screen" | "screenshot";
   workspaceCommand?: string;
   spokenReply: string;
   requiresBridge: boolean;
@@ -28,6 +58,8 @@ export interface DeviceExecutionOutcome {
   usedBridge: boolean;
   popupBlocked?: boolean;
   pendingUrl?: string;
+  needsPermission?: boolean;
+  permissionPrompt?: PendingPermissionPrompt;
   message: string;
   workspaceCommand?: string;
   timerSeconds?: number;
@@ -38,6 +70,7 @@ export interface DeviceExecutionOutcome {
 export const BRIDGE_URL = "http://127.0.0.1:47291";
 const BRIDGE_TOKEN_STORAGE_KEY = "cnr_device_bridge_token";
 const WAKE_ENABLED_STORAGE_KEY = "cnr_hey_cnr_wake_enabled";
+const APP_PERMISSIONS_STORAGE_KEY = "cnr_app_permissions_v1";
 
 export function getOrCreateBridgeToken(): string {
   try {
@@ -74,19 +107,72 @@ export function saveWakeEnabled(enabled: boolean): void {
   } catch {}
 }
 
-export async function pingLocalBridge(token?: string): Promise<{ connected: boolean; platform?: string }> {
+export function loadAppPermissions(): Record<string, AppPermissionRule> {
+  try {
+    const raw = localStorage.getItem(APP_PERMISSIONS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveAppPermissionRule(key: string, label: string, status: AppPermissionStatus): Record<string, AppPermissionRule> {
+  const existing = loadAppPermissions();
+  const next: Record<string, AppPermissionRule> = {
+    ...existing,
+    [key]: { key, label, status, updatedAt: Date.now() },
+  };
+  try {
+    localStorage.setItem(APP_PERMISSIONS_STORAGE_KEY, JSON.stringify(next));
+  } catch {}
+  return next;
+}
+
+export function removeAppPermissionRule(key: string): Record<string, AppPermissionRule> {
+  const existing = loadAppPermissions();
+  const next = { ...existing };
+  delete next[key];
+  try {
+    localStorage.setItem(APP_PERMISSIONS_STORAGE_KEY, JSON.stringify(next));
+  } catch {}
+  return next;
+}
+
+export async function pingLocalBridge(token?: string): Promise<{ connected: boolean; platform?: string; appCount?: number }> {
   const pairingToken = token || getOrCreateBridgeToken();
   try {
     const res = await fetch(`${BRIDGE_URL}/ping`, {
       method: "GET",
       headers: { Authorization: `Bearer ${pairingToken}` },
-      signal: AbortSignal.timeout(1200),
+      signal: AbortSignal.timeout(1300),
     });
     if (!res.ok) return { connected: false };
     const data = await res.json();
-    return { connected: !!data?.ok, platform: data?.platform };
+    return {
+      connected: !!data?.ok,
+      platform: data?.platform,
+      appCount: typeof data?.appCount === "number" ? data.appCount : undefined,
+    };
   } catch {
     return { connected: false };
+  }
+}
+
+export async function fetchInstalledAppsFromBridge(token?: string): Promise<DiscoveredAppEntry[]> {
+  const pairingToken = token || getOrCreateBridgeToken();
+  try {
+    const res = await fetch(`${BRIDGE_URL}/apps`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${pairingToken}` },
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data?.apps) ? data.apps : [];
+  } catch {
+    return [];
   }
 }
 
@@ -100,7 +186,7 @@ export async function sendToLocalBridge(payload: Record<string, any>, token?: st
         Authorization: `Bearer ${pairingToken}`,
       },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(2800),
     });
     if (!res.ok) return false;
     const data = await res.json();
@@ -155,7 +241,6 @@ export function speakImmediate(text: string, language = "tr"): Promise<void> {
       utterance.onend = () => resolve();
       utterance.onerror = () => resolve();
       window.speechSynthesis.speak(utterance);
-      // Safety resolve in case browser speechSynthesis stalls
       setTimeout(resolve, 4000);
     } catch {
       resolve();
@@ -163,7 +248,7 @@ export function speakImmediate(text: string, language = "tr"): Promise<void> {
   });
 }
 
-// Detects "Hey CNR" and its common Turkish/English speech-to-text transcriptions
+// Detects "Hey CNR" and common speech-to-text variants
 const WAKE_WORD_REGEX =
   /\b(?:hey|ey|selam|merhaba|alo)?\s*(?:cnr|c\.?\s*n\.?\s*r\.?|cener|cenere|ce\s*ne\s*re|cene\s*re)\b[,:\s.!?-]*/i;
 
@@ -176,7 +261,6 @@ export function detectHeyCnrTrigger(transcript: string): { triggered: boolean; c
     return { triggered: false, command: "" };
   }
 
-  // Must actually include a wake prefix OR start directly with cnr/cener
   const matchedChunk = match[0].toLowerCase();
   const hasExplicitWake = /^(?:hey|ey|selam|merhaba|alo)\b/.test(matchedChunk) || match.index === 0;
   if (!hasExplicitWake) {
@@ -191,13 +275,50 @@ function isSafeHttpsUrl(raw?: string): boolean {
   if (!raw) return false;
   try {
     const u = new URL(raw);
-    return u.protocol === "https:" || u.protocol === "http:";
+    return u.protocol === "https:" || u.protocol === "http:" || u.protocol === "intent:";
   } catch {
     return false;
   }
 }
 
-export function matchFastDeviceCommand(rawCommand: string, language = "tr"): DeviceIntentResult | null {
+export function isAndroidDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Android/i.test(navigator.userAgent || "");
+}
+
+function buildAndroidIntentUrl(httpsUrl: string, appName?: string): string {
+  if (!isAndroidDevice() || !httpsUrl.startsWith("https://")) return httpsUrl;
+  const pkgMap: Record<string, string> = {
+    youtube: "com.google.android.youtube",
+    spotify: "com.spotify.music",
+    whatsapp: "com.whatsapp",
+    instagram: "com.instagram.android",
+    maps: "com.google.android.apps.maps",
+  };
+  const pkg = appName ? pkgMap[appName.toLowerCase()] : undefined;
+  if (!pkg) return httpsUrl;
+  try {
+    const parsed = new URL(httpsUrl);
+    const pathAndQuery = `${parsed.host}${parsed.pathname}${parsed.search}`;
+    return `intent://${pathAndQuery}#Intent;scheme=https;package=${pkg};S.browser_fallback_url=${encodeURIComponent(httpsUrl)};end`;
+  } catch {
+    return httpsUrl;
+  }
+}
+
+function normalizeAppToken(raw: string): string {
+  return String(raw || "")
+    .toLowerCase()
+    .replace(/['’]?(?:u|ü|ı|i|yi|yı|yu|yü|a|e|ya|ye|da|de|ta|te)?$/i, "")
+    .replace(/[^a-z0-9çğıöşü\s-]+/gi, " ")
+    .trim();
+}
+
+export function matchFastDeviceCommand(
+  rawCommand: string,
+  language = "tr",
+  discoveredApps: DiscoveredAppEntry[] = []
+): DeviceIntentResult | null {
   const cmd = (rawCommand || "").trim();
   if (!cmd) return null;
   const lower = cmd.toLowerCase();
@@ -235,6 +356,7 @@ export function matchFastDeviceCommand(rawCommand: string, language = "tr"): Dev
     const q = googleMatch[1].trim();
     return {
       action: "search_google",
+      appName: "google",
       query: q,
       url: `https://www.google.com/search?q=${encodeURIComponent(q)}`,
       spokenReply: language === "tr" ? `Google'da ${q} aranıyor.` : `Searching Google for ${q}.`,
@@ -256,7 +378,105 @@ export function matchFastDeviceCommand(rawCommand: string, language = "tr"): Dev
     };
   }
 
-  // 4. Known apps & web destinations
+  // 4. Close app command
+  const closeMatch = cmd.match(/^(.+?)(?:'ı|'i|'u|'ü|yı|yi|yu|yü)?\s+(?:kapat|sonlandır|çık)$/i);
+  if (closeMatch && closeMatch[1] && !/sesi|pencere/i.test(closeMatch[1])) {
+    const targetName = normalizeAppToken(closeMatch[1]);
+    const matchedDiscovered = discoveredApps.find(
+      (a) => a.id === targetName || a.name.toLowerCase().includes(targetName)
+    );
+    if (matchedDiscovered || /(spotify|discord|youtube|whatsapp|hesap makinesi|calculator|not defteri|notepad|terminal|chrome|edge)/i.test(targetName)) {
+      const label = matchedDiscovered?.name || closeMatch[1].trim();
+      return {
+        action: "close_app",
+        appId: matchedDiscovered?.id,
+        appName: label,
+        spokenReply: language === "tr" ? `${label} kapatılıyor.` : `Closing ${label}.`,
+        requiresBridge: true,
+      };
+    }
+  }
+
+  // 5. Window controls
+  if (/\b(?:cnr(?:'ı|'i|yı)?\s*(?:aç|öne al|getir|odakla)|uygulamayı öne al)\b/i.test(lower)) {
+    return {
+      action: "window_control",
+      windowCommand: "focus_cnr",
+      appName: "cnr",
+      spokenReply: language === "tr" ? "CNR öne getiriliyor." : "Focusing CNR.",
+      requiresBridge: true,
+    };
+  }
+  if (/\bpencereyi?\s*(?:küçült|alta al|simge durumuna)\b|\btüm pencereleri küçült\b/i.test(lower)) {
+    return {
+      action: "window_control",
+      windowCommand: "minimize",
+      spokenReply: language === "tr" ? "Pencereler küçültülüyor." : "Minimizing windows.",
+      requiresBridge: true,
+    };
+  }
+  if (/\bpencereyi?\s*(?:büyüt|tam ekran|geri getir)\b/i.test(lower)) {
+    return {
+      action: "window_control",
+      windowCommand: "maximize",
+      spokenReply: language === "tr" ? "Pencere büyütülüyor." : "Maximizing window.",
+      requiresBridge: true,
+    };
+  }
+  if (/\bpencereyi?\s*kapat\b/i.test(lower)) {
+    return {
+      action: "window_control",
+      windowCommand: "close",
+      spokenReply: language === "tr" ? "Aktif pencere kapatılıyor." : "Closing active window.",
+      requiresBridge: true,
+    };
+  }
+
+  // 6. System controls
+  if (/\bekran\s*görüntüsü\s*(?:al|çek)\b|\bscreenshot\b/i.test(lower)) {
+    return {
+      action: "system_action",
+      systemCommand: "screenshot",
+      spokenReply: language === "tr" ? "Ekran görüntüsü aracı açılıyor." : "Opening screenshot tool.",
+      requiresBridge: true,
+    };
+  }
+  if (/\bekranı\s*kilitle\b|\bbilgisayarı\s*kilitle\b/i.test(lower)) {
+    return {
+      action: "system_action",
+      systemCommand: "lock_screen",
+      spokenReply: language === "tr" ? "Ekran kilitleniyor." : "Locking screen.",
+      requiresBridge: true,
+    };
+  }
+
+  // 7. Media playback controls
+  if (/\b(?:müziği|şarkıyı|medyayı|videoyu)?\s*(?:durdur|duraklat|devam et|oynat|başlat)\b/i.test(lower)) {
+    return {
+      action: "media_control",
+      mediaCommand: "play_pause",
+      spokenReply: language === "tr" ? "Medya oynatma değiştiriliyor." : "Toggling media playback.",
+      requiresBridge: true,
+    };
+  }
+  if (/\b(?:sonraki|sıradaki)\s*(?:şarkı|parça|müzik)\b/i.test(lower)) {
+    return {
+      action: "media_control",
+      mediaCommand: "next",
+      spokenReply: language === "tr" ? "Sonraki parçaya geçiliyor." : "Skipping to next track.",
+      requiresBridge: true,
+    };
+  }
+  if (/\b(?:önceki)\s*(?:şarkı|parça|müzik)\b/i.test(lower)) {
+    return {
+      action: "media_control",
+      mediaCommand: "prev",
+      spokenReply: language === "tr" ? "Önceki parçaya dönülüyor." : "Going to previous track.",
+      requiresBridge: true,
+    };
+  }
+
+  // 8. Known apps & dynamically discovered installed apps
   const appShortcuts: Array<{ regex: RegExp; appName: string; url: string; labelTr: string; labelEn: string; bridgePreferred?: boolean }> = [
     { regex: /\bspotify(?:'a|'ı|yı|a)?\s*(gir|aç|başlat|çal)?\b/i, appName: "spotify", url: "https://open.spotify.com", labelTr: "Spotify", labelEn: "Spotify", bridgePreferred: true },
     { regex: /\bwhatsapp(?:'a|'ı|a)?\s*(gir|aç|başlat)?\b/i, appName: "whatsapp", url: "https://web.whatsapp.com", labelTr: "WhatsApp", labelEn: "WhatsApp" },
@@ -265,9 +485,11 @@ export function matchFastDeviceCommand(rawCommand: string, language = "tr"): Dev
     { regex: /\bgithub(?:'a|'ı|a)?\s*(gir|aç)?\b/i, appName: "github", url: "https://github.com", labelTr: "GitHub", labelEn: "GitHub" },
     { regex: /\bnetflix(?:'e|'i|e)?\s*(gir|aç)?\b/i, appName: "netflix", url: "https://www.netflix.com", labelTr: "Netflix", labelEn: "Netflix" },
     { regex: /\btwitch(?:'e|'i|e)?\s*(gir|aç)?\b/i, appName: "twitch", url: "https://www.twitch.tv", labelTr: "Twitch", labelEn: "Twitch" },
-    { regex: /\b(?:hesap makinesi|calculator)(?:ni|nı)?\s*(?:aç|başlat)?\b/i, appName: "calculator", url: "", labelTr: "Hesap makinesi", labelEn: "Calculator", bridgePreferred: true },
-    { regex: /\b(?:not defteri|notepad|notlar)(?:ni|nı)?\s*(?:aç|başlat)?\b/i, appName: "notepad", url: "", labelTr: "Not defteri", labelEn: "Notepad", bridgePreferred: true },
+    { regex: /\b(?:hesap makinesi|calculator)(?:ni|nı)?\s*(?:aç|başlat)?\b/i, appName: "calculator", url: "", labelTr: "Hesap Makinesi", labelEn: "Calculator", bridgePreferred: true },
+    { regex: /\b(?:not defteri|notepad|notlar)(?:ni|nı)?\s*(?:aç|başlat)?\b/i, appName: "notepad", url: "", labelTr: "Not Defteri", labelEn: "Notepad", bridgePreferred: true },
     { regex: /\b(?:terminal|komut satırı|cmd)(?:i|ı)?\s*(?:aç|başlat)?\b/i, appName: "terminal", url: "", labelTr: "Terminal", labelEn: "Terminal", bridgePreferred: true },
+    { regex: /\b(?:ayarlar|sistem ayarları)(?:ı|i)?\s*(?:aç|başlat)?\b/i, appName: "settings", url: "", labelTr: "Ayarlar", labelEn: "Settings", bridgePreferred: true },
+    { regex: /\b(?:dosya gezgini|dosyalar)(?:ni|nı)?\s*(?:aç|başlat)?\b/i, appName: "files", url: "", labelTr: "Dosya Gezgini", labelEn: "Files", bridgePreferred: true },
   ];
 
   for (const item of appShortcuts) {
@@ -290,7 +512,29 @@ export function matchFastDeviceCommand(rawCommand: string, language = "tr"): Dev
     }
   }
 
-  // 5. Timers
+  // Dynamic match against installed desktop apps discovered by local bridge
+  const openAppVerbMatch = cmd.match(/^(.+?)\s+(?:aç|başlat|çalıştır|gir|open|launch)$/i);
+  if (openAppVerbMatch && openAppVerbMatch[1] && discoveredApps.length > 0) {
+    const candidate = normalizeAppToken(openAppVerbMatch[1]);
+    const matched = discoveredApps.find(
+      (a) =>
+        a.id === candidate ||
+        normalizeAppToken(a.name) === candidate ||
+        normalizeAppToken(a.name).includes(candidate) ||
+        (candidate.length >= 3 && a.id.includes(candidate))
+    );
+    if (matched) {
+      return {
+        action: "open_app",
+        appId: matched.id,
+        appName: matched.name,
+        spokenReply: language === "tr" ? `${matched.name} açılıyor.` : `Opening ${matched.name}.`,
+        requiresBridge: true,
+      };
+    }
+  }
+
+  // 9. Timers
   const timerMatch = cmd.match(/(\d+)\s*(saniye|sn|dakika|dk|saat)(?:lik)?\s*(?:zamanlayıcı|sayaç|alarm)?\s*(?:kur|başlat|ayarla)?/i);
   if (timerMatch && /(?:zamanlayıcı|sayaç|alarm|kur|başlat|ayarla)/i.test(lower)) {
     const num = Math.max(1, parseInt(timerMatch[1], 10));
@@ -304,7 +548,7 @@ export function matchFastDeviceCommand(rawCommand: string, language = "tr"): Dev
     };
   }
 
-  // 6. OS Volume via local bridge
+  // 10. OS Volume via local bridge
   if (/\bsesi\s*(?:aç|yükselt|artır|arttır)\b|\bses\s*artır\b/i.test(lower)) {
     return {
       action: "volume_control",
@@ -330,7 +574,7 @@ export function matchFastDeviceCommand(rawCommand: string, language = "tr"): Dev
     };
   }
 
-  // 7. Workspace controls
+  // 11. Workspace controls
   if (/\b(?:karanlık|koyu)\s*(?:mod|tema)(?:u|yı)?\s*(?:aç|yap)?\b/i.test(lower)) {
     return {
       action: "workspace_action",
@@ -370,16 +614,22 @@ export function matchFastDeviceCommand(rawCommand: string, language = "tr"): Dev
 export async function resolveDeviceIntent(
   command: string,
   language = "tr",
-  bridgeConnected = false
+  bridgeConnected = false,
+  discoveredApps: DiscoveredAppEntry[] = []
 ): Promise<DeviceIntentResult> {
-  const fastMatch = matchFastDeviceCommand(command, language);
+  const fastMatch = matchFastDeviceCommand(command, language, discoveredApps);
   if (fastMatch) return fastMatch;
 
   try {
     const res = await fetch("/api/device-intent", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ command, language, bridgeConnected }),
+      body: JSON.stringify({
+        command,
+        language,
+        bridgeConnected,
+        installedApps: discoveredApps.slice(0, 60).map((a) => a.name),
+      }),
     });
     if (res.ok) {
       const data = await res.json();
@@ -394,12 +644,125 @@ export async function resolveDeviceIntent(
   };
 }
 
+export function getPermissionMetadataForIntent(intent: DeviceIntentResult, language = "tr"): {
+  requiresPermission: boolean;
+  key: string;
+  appLabel: string;
+  actionLabel: string;
+} {
+  if (
+    intent.action === "chat_fallback" ||
+    intent.action === "set_timer" ||
+    intent.action === "workspace_action"
+  ) {
+    return { requiresPermission: false, key: "", appLabel: "", actionLabel: "" };
+  }
+
+  if (intent.action === "volume_control") {
+    return {
+      requiresPermission: true,
+      key: "system:audio",
+      appLabel: language === "tr" ? "Sistem Sesi" : "System Audio",
+      actionLabel: language === "tr" ? "Cihaz sesini yönetme" : "Control system volume",
+    };
+  }
+
+  if (intent.action === "media_control") {
+    return {
+      requiresPermission: true,
+      key: "system:media",
+      appLabel: language === "tr" ? "Medya Oynatma" : "Media Controls",
+      actionLabel: language === "tr" ? "Medya oynatmayı kontrol etme" : "Control media playback",
+    };
+  }
+
+  if (intent.action === "window_control") {
+    if (intent.windowCommand === "focus_cnr") {
+      return { requiresPermission: false, key: "", appLabel: "", actionLabel: "" };
+    }
+    return {
+      requiresPermission: true,
+      key: "system:window",
+      appLabel: language === "tr" ? "Pencere Yönetimi" : "Window Control",
+      actionLabel: language === "tr" ? "Aktif pencereleri yönetme" : "Manage OS windows",
+    };
+  }
+
+  if (intent.action === "system_action") {
+    return {
+      requiresPermission: true,
+      key: `system:${intent.systemCommand || "system"}`,
+      appLabel: intent.systemCommand === "lock_screen" ? (language === "tr" ? "Ekran Kilidi" : "Screen Lock") : (language === "tr" ? "Ekran Görüntüsü" : "Screenshot"),
+      actionLabel: language === "tr" ? "Sistem eylemini çalıştırma" : "Run system action",
+    };
+  }
+
+  const rawApp = (intent.appId || intent.appName || "web").toLowerCase().trim();
+  const cleanId = rawApp.replace(/[^a-z0-9_-]+/g, "-");
+  const friendlyLabel = intent.appName
+    ? intent.appName.charAt(0).toUpperCase() + intent.appName.slice(1)
+    : "Uygulama";
+
+  const verb =
+    intent.action === "close_app"
+      ? (language === "tr" ? "uygulamasını kapatma" : "close app")
+      : (language === "tr" ? "uygulamasını açma / kontrol etme" : "open & control app");
+
+  return {
+    requiresPermission: true,
+    key: `app:${cleanId}`,
+    appLabel: friendlyLabel,
+    actionLabel: `${friendlyLabel} ${verb}`,
+  };
+}
+
 export async function executeDeviceIntent(
   intent: DeviceIntentResult,
   rawCommand: string,
-  options: { bridgeConnected: boolean; language: string }
+  options: {
+    bridgeConnected: boolean;
+    language: string;
+    bypassPermissionOnce?: boolean;
+  }
 ): Promise<DeviceExecutionOutcome> {
-  const { bridgeConnected, language } = options;
+  const { bridgeConnected, language, bypassPermissionOnce = false } = options;
+
+  // Check First-Run App / System Permission Gate
+  const permMeta = getPermissionMetadataForIntent(intent, language);
+  if (permMeta.requiresPermission && !bypassPermissionOnce) {
+    const registry = loadAppPermissions();
+    const rule = registry[permMeta.key];
+    if (!rule || rule.status !== "always_allow") {
+      if (rule?.status === "denied") {
+        return {
+          executed: false,
+          usedBridge: false,
+          message:
+            language === "tr"
+              ? `${permMeta.appLabel} için izin kapalı. Cihaz Kontrolü > Uygulamalar sekmesinden açabilirsiniz.`
+              : `Permission for ${permMeta.appLabel} is denied.`,
+        };
+      }
+      const askText =
+        language === "tr"
+          ? `${permMeta.appLabel} için sistem izni gerekiyor. İzin veriyor musunuz?`
+          : `Permission needed for ${permMeta.appLabel}. Allow access?`;
+      void speakImmediate(askText, language);
+      return {
+        executed: false,
+        usedBridge: false,
+        needsPermission: true,
+        permissionPrompt: {
+          key: permMeta.key,
+          appLabel: permMeta.appLabel,
+          actionLabel: permMeta.actionLabel,
+          intent,
+          rawCommand,
+        },
+        message: askText,
+      };
+    }
+  }
 
   // Speak short confirmation immediately without blocking the command launch
   if (intent.spokenReply && intent.action !== "chat_fallback") {
@@ -434,12 +797,24 @@ export async function executeDeviceIntent(
     };
   }
 
-  if (intent.action === "volume_control" || intent.action === "open_app") {
+  if (
+    intent.action === "volume_control" ||
+    intent.action === "open_app" ||
+    intent.action === "focus_app" ||
+    intent.action === "close_app" ||
+    intent.action === "media_control" ||
+    intent.action === "window_control" ||
+    intent.action === "system_action"
+  ) {
     if (bridgeConnected) {
       const ok = await sendToLocalBridge({
         action: intent.action,
+        appId: intent.appId,
         appName: intent.appName,
         volumeCommand: intent.volumeCommand,
+        mediaCommand: intent.mediaCommand,
+        windowCommand: intent.windowCommand,
+        systemCommand: intent.systemCommand,
       });
       if (ok) {
         return {
@@ -450,30 +825,35 @@ export async function executeDeviceIntent(
       }
     }
     if (intent.url && isSafeHttpsUrl(intent.url)) {
-      const win = window.open(intent.url, "_blank", "noopener,noreferrer");
+      const target = buildAndroidIntentUrl(intent.url, intent.appName);
+      const win = window.open(target, "_blank", "noopener,noreferrer");
       return {
         executed: !!win,
         usedBridge: false,
         popupBlocked: !win,
-        pendingUrl: !win ? intent.url : undefined,
-        message: !win ? "Tarayıcı açılır pencere izni bekliyor." : intent.spokenReply,
+        pendingUrl: !win ? target : undefined,
+        message: !win
+          ? (language === "tr" ? "Tarayıcı açılır pencere izni bekliyor." : "Waiting for browser popup approval.")
+          : intent.spokenReply,
       };
     }
     return {
       executed: false,
       usedBridge: false,
-      message: "Bu işlem için Yerel Cihaz Köprüsü bağlantısı gereklidir.",
+      message:
+        language === "tr"
+          ? "Bu sistem işlemi için Yerel Masaüstü / Android Köprüsü çalıştırılmalıdır."
+          : "Local Desktop / Android Bridge is required for this system action.",
     };
   }
 
   // URL / Search / Maps actions
-  const targetUrl = intent.url && isSafeHttpsUrl(intent.url) ? intent.url : undefined;
-  if (targetUrl) {
-    // Prefer local OS bridge when paired because it bypasses browser popup blockers and opens native browser/app directly
+  const rawUrl = intent.url && isSafeHttpsUrl(intent.url) ? intent.url : undefined;
+  if (rawUrl) {
     if (bridgeConnected) {
       const ok = await sendToLocalBridge({
         action: intent.action,
-        url: targetUrl,
+        url: rawUrl,
         appName: intent.appName,
       });
       if (ok) {
@@ -485,6 +865,7 @@ export async function executeDeviceIntent(
       }
     }
 
+    const targetUrl = buildAndroidIntentUrl(rawUrl, intent.appName);
     const opened = window.open(targetUrl, "_blank", "noopener,noreferrer");
     if (opened) {
       return {

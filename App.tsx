@@ -19,18 +19,35 @@ import { notificationService } from "./services/notificationService";
 import { AppNotification } from "./types";
 import { UpdateModal } from "./components/UpdateModal";
 import { DeviceControlModal } from "./components/DeviceControlModal";
+import { OfflineIndicator, PWAInstallButton } from "./components/PWAStatusControls";
 import { updateService, UpdateInfo } from "./services/updateService";
 import { APP_VERSION } from "./version";
 import { locationService, UserLocation } from "./services/locationService";
 import {
+  BackgroundTaskRecord,
+  backgroundEngine,
+  isAlwaysOnListenBootEnabled,
+  isBackgroundKeepAliveEnabled,
+  loadBackgroundTasks,
+  saveAlwaysOnListenBootEnabled,
+  saveBackgroundTasks,
+} from "./services/backgroundEngineService";
+import {
+  AppPermissionRule,
+  DiscoveredAppEntry,
+  PendingPermissionPrompt,
   detectHeyCnrTrigger,
   executeDeviceIntent,
+  fetchInstalledAppsFromBridge,
   isWakeEnabledSaved,
+  loadAppPermissions,
   matchFastDeviceCommand,
   pingLocalBridge,
   playWakeChime,
   resolveDeviceIntent,
+  saveAppPermissionRule,
   saveWakeEnabled,
+  sendToLocalBridge,
   speakImmediate,
 } from "./services/deviceControlService";
 import {
@@ -805,21 +822,33 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
 
   // Hey CNR & Device Control States
   const [isDeviceControlModalOpen, setIsDeviceControlModalOpen] = useState(false);
-  const [wakeEnabled, setWakeEnabled] = useState<boolean>(() => isWakeEnabledSaved());
+  const [alwaysOnBoot, setAlwaysOnBoot] = useState<boolean>(() => isAlwaysOnListenBootEnabled());
+  const [wakeEnabled, setWakeEnabled] = useState<boolean>(() => isWakeEnabledSaved() || isAlwaysOnListenBootEnabled());
   const [wakePhase, setWakePhase] = useState<"idle" | "listening" | "awaiting_command" | "executing">("idle");
   const [wakeStatusText, setWakeStatusText] = useState<string | null>(null);
   const [pendingBlockedUrl, setPendingBlockedUrl] = useState<{ url: string; label: string } | null>(null);
   const [bridgeConnected, setBridgeConnected] = useState(false);
   const [bridgePlatform, setBridgePlatform] = useState<string | undefined>(undefined);
+  const [discoveredApps, setDiscoveredApps] = useState<DiscoveredAppEntry[]>([]);
+  const [appPermissions, setAppPermissions] = useState<Record<string, AppPermissionRule>>(() => loadAppPermissions());
+  const [pendingPermission, setPendingPermission] = useState<PendingPermissionPrompt | null>(null);
+  const [keepAliveEnabled, setKeepAliveEnabled] = useState<boolean>(() => isBackgroundKeepAliveEnabled());
+  const [wakeLockActive, setWakeLockActive] = useState<boolean>(false);
+  const [backgroundTasks, setBackgroundTasks] = useState<BackgroundTaskRecord[]>(() => loadBackgroundTasks());
   const [activeTimer, setActiveTimer] = useState<{ remainingSec: number; label: string } | null>(null);
 
   const wakeEnabledRef = useRef(wakeEnabled);
   wakeEnabledRef.current = wakeEnabled;
+  const discoveredAppsRef = useRef(discoveredApps);
+  discoveredAppsRef.current = discoveredApps;
+  const pendingPermissionRef = useRef(pendingPermission);
+  pendingPermissionRef.current = pendingPermission;
   const wakeRecognitionRef = useRef<any>(null);
   const awaitingCommandRef = useRef(false);
   const awaitingTimeoutRef = useRef<number | null>(null);
   const lastWakeCmdAtRef = useRef(0);
   const executeVoiceCommandRef = useRef<(cmd: string) => void>(() => {});
+  const resolvePermissionVoiceRef = useRef<(decision: "once" | "always" | "deny") => void>(() => {});
 
   // Internal Geolocation & Location Awareness (Seamless background support)
   const [currentLocation, setCurrentLocation] = useState<UserLocation | null>(() => locationService.getCachedLocation());
@@ -1705,13 +1734,63 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
     recognition.start();
   };
 
-  // Detect local Desktop Bridge on boot & handle countdown timers
+  const refreshBridgeAndApps = async () => {
+    const status = await pingLocalBridge();
+    setBridgeConnected(status.connected);
+    setBridgePlatform(status.platform);
+    if (status.connected) {
+      const apps = await fetchInstalledAppsFromBridge();
+      setDiscoveredApps(apps);
+    } else {
+      setDiscoveredApps([]);
+    }
+  };
+
+  // Detect local Desktop Bridge on boot, restore Wake Lock & Background Task Polling
   useEffect(() => {
-    pingLocalBridge().then((status) => {
-      setBridgeConnected(status.connected);
-      setBridgePlatform(status.platform);
+    void refreshBridgeAndApps();
+
+    const unsubWakeLock = backgroundEngine.onWakeLockChange((active) => {
+      setWakeLockActive(active);
     });
+
+    if (keepAliveEnabled) {
+      void backgroundEngine.enableKeepAlive(() => {
+        try { window.focus(); } catch {}
+        setWakeEnabled(true);
+        saveWakeEnabled(true);
+      });
+    }
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void backgroundEngine.reacquireOnVisible();
+        void backgroundEngine.syncPendingTasks(language).then((updated) => {
+          setBackgroundTasks(updated);
+        });
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      unsubWakeLock();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, []);
+
+  // Poll pending server background tasks while any job is queued/running
+  useEffect(() => {
+    const hasPending = backgroundTasks.some(
+      (t) => t.status === "queued" || t.status === "running"
+    );
+    if (!hasPending) return;
+    const timer = window.setInterval(() => {
+      void backgroundEngine.syncPendingTasks(language).then((updated) => {
+        setBackgroundTasks(updated);
+      });
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [backgroundTasks, language]);
 
   useEffect(() => {
     if (!activeTimer) return;
@@ -1730,10 +1809,42 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
     return () => window.clearTimeout(id);
   }, [activeTimer, language]);
 
+  const handleToggleKeepAlive = async (next: boolean) => {
+    setKeepAliveEnabled(next);
+    if (next) {
+      await backgroundEngine.enableKeepAlive(() => {
+        try { window.focus(); } catch {}
+        setWakeEnabled(true);
+        saveWakeEnabled(true);
+      });
+      if (notificationService.isSupported() && Notification.permission === "default") {
+        void notificationService.requestPermission();
+      }
+    } else {
+      await backgroundEngine.disableKeepAlive();
+    }
+  };
+
+  const handleToggleAlwaysOnBoot = (next: boolean) => {
+    setAlwaysOnBoot(next);
+    saveAlwaysOnListenBootEnabled(next);
+    if (next && !wakeEnabled) {
+      handleToggleWake(true);
+    }
+  };
+
   const handleToggleWake = (next: boolean) => {
     setWakeEnabled(next);
     saveWakeEnabled(next);
-    if (!next) {
+    if (next) {
+      // Prime microphone access cleanly when user enables continuous listening
+      if (navigator.mediaDevices?.getUserMedia) {
+        navigator.mediaDevices
+          .getUserMedia({ audio: true })
+          .then((stream) => stream.getTracks().forEach((t) => t.stop()))
+          .catch(() => {});
+      }
+    } else {
       awaitingCommandRef.current = false;
       setWakePhase("idle");
       setWakeStatusText(null);
@@ -1741,6 +1852,103 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
         wakeRecognitionRef.current?.stop();
       } catch {}
     }
+  };
+
+  const handleEnqueueBackgroundTask = async (prompt: string) => {
+    const task = await backgroundEngine.enqueueServerBackgroundTask(
+      prompt,
+      language,
+      selectedModel
+    );
+    setBackgroundTasks(loadBackgroundTasks());
+    if (task.status === "failed") {
+      setWakeStatusText(task.error || "Arka plan görevi başlatılamadı.");
+    } else {
+      setWakeStatusText(language === "tr" ? `Arka plan görevi başlatıldı: ${task.title}` : `Background task queued: ${task.title}`);
+    }
+  };
+
+  const handleClearBackgroundTasks = () => {
+    saveBackgroundTasks([]);
+    setBackgroundTasks([]);
+  };
+
+  const applyOutcomeSideEffects = (
+    outcome: Awaited<ReturnType<typeof executeDeviceIntent>>,
+    intent: Awaited<ReturnType<typeof resolveDeviceIntent>>,
+    clean: string
+  ) => {
+    setWakeStatusText(outcome.message);
+
+    if (outcome.needsPermission && outcome.permissionPrompt) {
+      setPendingPermission(outcome.permissionPrompt);
+      return;
+    }
+
+    if (outcome.workspaceCommand) {
+      if (outcome.workspaceCommand === "dark_theme") {
+        setThemeMode("dark");
+        try { localStorage.setItem("chat_cnr_theme_mode", "dark"); } catch {}
+      } else if (outcome.workspaceCommand === "light_theme") {
+        setThemeMode("light");
+        try { localStorage.setItem("chat_cnr_theme_mode", "light"); } catch {}
+      } else if (outcome.workspaceCommand === "new_chat") {
+        createNewSession();
+      } else if (outcome.workspaceCommand === "founder_studio" && isFounder) {
+        setWorkspaceMode("founder");
+      } else if (outcome.workspaceCommand === "mute_voice") {
+        setIsAutoSpeak(false);
+      }
+    }
+
+    if (outcome.timerSeconds && outcome.timerSeconds > 0) {
+      setActiveTimer({ remainingSec: outcome.timerSeconds, label: outcome.timerLabel || clean });
+    }
+
+    if (outcome.popupBlocked && outcome.pendingUrl) {
+      setPendingBlockedUrl({ url: outcome.pendingUrl, label: intent.appName || "Bağlantıyı Aç" });
+    }
+
+    if (outcome.chatFallbackCommand) {
+      handleSend(null, outcome.chatFallbackCommand);
+    }
+  };
+
+  const handleResolvePermission = async (decision: "once" | "always" | "deny") => {
+    const current = pendingPermissionRef.current;
+    if (!current) return;
+    setPendingPermission(null);
+
+    if (decision === "deny") {
+      const updated = saveAppPermissionRule(current.key, current.appLabel, "denied");
+      setAppPermissions(updated);
+      setWakeStatusText(
+        language === "tr"
+          ? `${current.appLabel} izni reddedildi.`
+          : `Denied permission for ${current.appLabel}.`
+      );
+      return;
+    }
+
+    if (decision === "always") {
+      const updated = saveAppPermissionRule(current.key, current.appLabel, "always_allow");
+      setAppPermissions(updated);
+    }
+
+    setWakePhase("executing");
+    const outcome = await executeDeviceIntent(current.intent, current.rawCommand, {
+      bridgeConnected,
+      language,
+      bypassPermissionOnce: true,
+    });
+    applyOutcomeSideEffects(outcome, current.intent, current.rawCommand);
+    setTimeout(() => {
+      setWakePhase(wakeEnabledRef.current ? "listening" : "idle");
+    }, 900);
+  };
+
+  resolvePermissionVoiceRef.current = (decision) => {
+    void handleResolvePermission(decision);
   };
 
   const handleDeviceVoiceCommand = async (rawCommand: string) => {
@@ -1752,38 +1960,17 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
     setPendingBlockedUrl(null);
 
     try {
-      const intent = await resolveDeviceIntent(clean, language, bridgeConnected);
-      const outcome = await executeDeviceIntent(intent, clean, { bridgeConnected, language });
-
-      setWakeStatusText(outcome.message);
-
-      if (outcome.workspaceCommand) {
-        if (outcome.workspaceCommand === "dark_theme") {
-          setThemeMode("dark");
-          try { localStorage.setItem("chat_cnr_theme_mode", "dark"); } catch {}
-        } else if (outcome.workspaceCommand === "light_theme") {
-          setThemeMode("light");
-          try { localStorage.setItem("chat_cnr_theme_mode", "light"); } catch {}
-        } else if (outcome.workspaceCommand === "new_chat") {
-          createNewSession();
-        } else if (outcome.workspaceCommand === "founder_studio" && isFounder) {
-          setWorkspaceMode("founder");
-        } else if (outcome.workspaceCommand === "mute_voice") {
-          setIsAutoSpeak(false);
-        }
-      }
-
-      if (outcome.timerSeconds && outcome.timerSeconds > 0) {
-        setActiveTimer({ remainingSec: outcome.timerSeconds, label: outcome.timerLabel || clean });
-      }
-
-      if (outcome.popupBlocked && outcome.pendingUrl) {
-        setPendingBlockedUrl({ url: outcome.pendingUrl, label: intent.appName || "Bağlantıyı Aç" });
-      }
-
-      if (outcome.chatFallbackCommand) {
-        handleSend(null, outcome.chatFallbackCommand);
-      }
+      const intent = await resolveDeviceIntent(
+        clean,
+        language,
+        bridgeConnected,
+        discoveredAppsRef.current
+      );
+      const outcome = await executeDeviceIntent(intent, clean, {
+        bridgeConnected,
+        language,
+      });
+      applyOutcomeSideEffects(outcome, intent, clean);
     } finally {
       setTimeout(() => {
         setWakePhase(wakeEnabledRef.current ? "listening" : "idle");
@@ -1795,6 +1982,22 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
   };
 
   executeVoiceCommandRef.current = handleDeviceVoiceCommand;
+
+  // Auto-bring CNR to foreground when "Hey CNR" wake word is detected
+  const bringAppToForegroundOnWake = () => {
+    try {
+      window.focus();
+    } catch {}
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      if (bridgeConnected) {
+        void sendToLocalBridge({ action: "window_control", windowCommand: "focus_cnr" });
+      }
+      notificationService.showLocalNotification("Hey CNR Dinliyor", {
+        body: language === "tr" ? "Komutunuz bekleniyor..." : "Listening for your command...",
+        tag: "hey-cnr-wake",
+      });
+    }
+  };
 
   // Continuous "Hey CNR" Wake-Word Engine
   useEffect(() => {
@@ -1850,10 +2053,25 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
             const transcript = String(result[0]?.transcript || "").trim();
             if (!transcript) continue;
 
+            // Voice approval shortcut if an app permission prompt is waiting
+            if (pendingPermissionRef.current && result.isFinal) {
+              const low = transcript.toLowerCase();
+              if (/\b(her zaman|daima|onayla|izin ver|evet|tamam|yes|always|allow)\b/i.test(low)) {
+                const mode = /\b(bir kez|sadece bu sefer|once)\b/i.test(low) ? "once" : "always";
+                resolvePermissionVoiceRef.current(mode);
+                continue;
+              }
+              if (/\b(reddet|hayır|iptal|deny|no|cancel)\b/i.test(low)) {
+                resolvePermissionVoiceRef.current("deny");
+                continue;
+              }
+            }
+
             const now = Date.now();
             const wakeHit = detectHeyCnrTrigger(transcript);
 
             if (wakeHit.triggered) {
+              bringAppToForegroundOnWake();
               if (wakeHit.command && result.isFinal) {
                 if (now - lastWakeCmdAtRef.current < 1500) continue;
                 lastWakeCmdAtRef.current = now;
@@ -1874,7 +2092,7 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
                 awaitingTimeoutRef.current = window.setTimeout(() => {
                   awaitingCommandRef.current = false;
                   setWakePhase(wakeEnabledRef.current ? "listening" : "idle");
-                }, 7000);
+                }, 8000);
               }
               continue;
             }
@@ -2709,6 +2927,9 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
             />
           )}
 
+          {/* Offline Indicator */}
+          <OfflineIndicator theme={theme} language={language} />
+
           {/* Header */}
           <header className={`h-14 sm:h-16 flex items-center justify-between px-3 sm:px-6 sticky top-0 z-40 border-b transition-colors pt-[env(safe-area-inset-top,0)] backdrop-blur-2xl ${
             theme === "dark"
@@ -2813,10 +3034,15 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
             </div>
 
             <div className="flex items-center gap-1 sm:gap-1.5 relative z-50">
+              <PWAInstallButton
+                theme={theme}
+                language={language}
+                compact
+              />
               <button
                 type="button"
                 onClick={() => setIsDeviceControlModalOpen(true)}
-                className={`flex items-center gap-1.5 px-2.5 h-8 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                className={`flex items-center gap-1.5 px-2.5 h-9 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   wakeEnabled
                     ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
                     : theme === "dark"
@@ -2825,7 +3051,7 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
                 }`}
                 title="Hey CNR ve Cihaz Kontrolü"
               >
-                <Radio size={13} className={wakeEnabled ? "animate-pulse" : ""} />
+                <Radio size={14} />
                 <span className="hidden md:inline">Hey CNR</span>
               </button>
               {isFounder && (
@@ -3226,6 +3452,52 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
                 </motion.div>
               )}
 
+              {pendingPermission && (
+                <div
+                  className={`mb-2.5 p-3.5 rounded-2xl border backdrop-blur-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+                    theme === "dark"
+                      ? "bg-[#121826]/95 border-amber-500/35 text-zinc-100"
+                      : "bg-amber-50/95 border-amber-300 text-slate-900"
+                  }`}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-bold text-amber-400">
+                      Sistem İzni Gerekiyor · {pendingPermission.appLabel}
+                    </p>
+                    <p className={theme === "dark" ? "text-zinc-300" : "text-slate-700"}>
+                      &quot;{pendingPermission.actionLabel}&quot; işlemi ilk kez isteniyor. Onaylıyor musunuz?
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleResolvePermission("always")}
+                      className="min-h-[38px] px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold whitespace-nowrap"
+                    >
+                      Her Zaman İzin Ver
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleResolvePermission("once")}
+                      className="min-h-[38px] px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold whitespace-nowrap"
+                    >
+                      Bir Kez İzin Ver
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleResolvePermission("deny")}
+                      className={`min-h-[38px] px-3 rounded-xl border font-semibold whitespace-nowrap ${
+                        theme === "dark"
+                          ? "border-white/[0.12] text-zinc-300 hover:bg-white/[0.06]"
+                          : "border-slate-300 text-slate-700 hover:bg-slate-200/70"
+                      }`}
+                    >
+                      Reddet
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {(wakeEnabled || wakeStatusText || pendingBlockedUrl || activeTimer) && (
                 <div
                   className={`mb-2.5 px-3.5 py-2 rounded-2xl border backdrop-blur-xl flex flex-wrap items-center justify-between gap-2 text-xs ${
@@ -3235,17 +3507,7 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
                   }`}
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    {wakeEnabled && (
-                      <span
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          wakePhase === "awaiting_command"
-                            ? "bg-amber-400 animate-ping"
-                            : wakePhase === "executing"
-                              ? "bg-blue-400 animate-pulse"
-                              : "bg-emerald-500 animate-pulse"
-                        }`}
-                      />
-                    )}
+                    <Radio size={14} className={wakeEnabled ? "text-emerald-400 shrink-0" : "text-zinc-400 shrink-0"} />
                     <span className="font-semibold shrink-0">
                       {wakePhase === "awaiting_command"
                         ? "Hey CNR Dinliyor"
@@ -4451,14 +4713,25 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
         isOpen={isDeviceControlModalOpen}
         onClose={() => setIsDeviceControlModalOpen(false)}
         theme={theme}
+        language={language}
         wakeEnabled={wakeEnabled}
         onToggleWake={handleToggleWake}
+        alwaysOnBoot={alwaysOnBoot}
+        onToggleAlwaysOnBoot={handleToggleAlwaysOnBoot}
+        keepAliveEnabled={keepAliveEnabled}
+        wakeLockActive={wakeLockActive}
+        onToggleKeepAlive={(next) => {
+          void handleToggleKeepAlive(next);
+        }}
         bridgeConnected={bridgeConnected}
         bridgePlatform={bridgePlatform}
-        onBridgeStatusChange={(connected, platform) => {
-          setBridgeConnected(connected);
-          setBridgePlatform(platform);
-        }}
+        discoveredApps={discoveredApps}
+        onRefreshBridge={refreshBridgeAndApps}
+        appPermissions={appPermissions}
+        onUpdatePermissions={(next) => setAppPermissions(next)}
+        backgroundTasks={backgroundTasks}
+        onEnqueueBackgroundTask={handleEnqueueBackgroundTask}
+        onClearBackgroundTasks={handleClearBackgroundTasks}
         onRunCommand={(cmd) => {
           void handleDeviceVoiceCommand(cmd);
         }}

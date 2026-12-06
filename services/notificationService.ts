@@ -46,8 +46,8 @@ export const notificationService = {
     const { onClick, ...nativeOpts } = options || {};
     try {
       const notif = new Notification(title, {
-        icon: 'https://cdn-icons-png.flaticon.com/512/1698/1698535.png',
-        badge: 'https://cdn-icons-png.flaticon.com/512/1698/1698535.png',
+        icon: '/icon-192.png',
+        badge: '/icon-192.png',
         ...nativeOpts,
       });
 
@@ -65,8 +65,8 @@ export const notificationService = {
         navigator.serviceWorker.ready
           .then((reg) => {
             return reg.showNotification(title, {
-              icon: 'https://cdn-icons-png.flaticon.com/512/1698/1698535.png',
-              badge: 'https://cdn-icons-png.flaticon.com/512/1698/1698535.png',
+              icon: '/icon-192.png',
+              badge: '/icon-192.png',
               ...nativeOpts,
             });
           })

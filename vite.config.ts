@@ -24,6 +24,8 @@ export default defineConfig(({ mode }) => {
             theme_color: '#0a0a0a',
             background_color: '#0a0a0a',
             display: 'standalone',
+            start_url: '/',
+            scope: '/',
             id: 'com.dorukaliarslan.chatcnr',
             iarc_rating_id: 'e5c6a1e3-1b2c-3d4e-5f6a-1b2c3d4e5f6a',
             prefer_related_applications: false,
@@ -37,7 +39,7 @@ export default defineConfig(({ mode }) => {
             lang: 'tr-TR',
             icons: [
               {
-                src: '/icon-512.png',
+                src: '/icon-192.png',
                 sizes: '192x192',
                 type: 'image/png',
                 purpose: 'any'
@@ -47,12 +49,6 @@ export default defineConfig(({ mode }) => {
                 sizes: '512x512',
                 type: 'image/png',
                 purpose: 'any'
-              },
-              {
-                src: '/icon-512.png',
-                sizes: '512x512',
-                type: 'image/png',
-                purpose: 'maskable'
               }
             ],
             screenshots: [
@@ -75,7 +71,7 @@ export default defineConfig(({ mode }) => {
               {
                 name: 'Yeni Sohbet',
                 url: '/?new=true',
-                icons: [{ src: '/icon-512.png', sizes: '192x192' }]
+                icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }]
               }
             ],
             categories: ["productivity", "utilities", "education"],
