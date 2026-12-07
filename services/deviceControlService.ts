@@ -383,7 +383,17 @@ export function matchFastDeviceCommand(
   language = "tr",
   discoveredApps: DiscoveredAppEntry[] = []
 ): DeviceIntentResult | null {
-  const cmd = (rawCommand || "").trim();
+  const cmd = (rawCommand || "")
+    .trim()
+    .replace(/[.!?]+$/g, "")
+    .replace(/\s+(?:lütfen|hemen|şimdi|acaba|bana)$/i, "")
+    .replace(/\s+(?:açar\s*mısın(?:ız)?|açabilir\s*misin(?:iz)?|açar\s*misin(?:iz)?)$/i, " aç")
+    .replace(/\s+(?:girer\s*misin(?:iz)?|girebilir\s*misin(?:iz)?)$/i, " gir")
+    .replace(/\s+(?:başlatır\s*mısın(?:ız)?|çalıştırır\s*mısın(?:ız)?)$/i, " başlat")
+    .replace(/\s+(?:kapatır\s*mısın(?:ız)?|kapatabilir\s*misin(?:iz)?)$/i, " kapat")
+    .replace(/\s+(?:yükseltir\s*misin(?:iz)?|artırır\s*mısın(?:ız)?)$/i, " yükselt")
+    .replace(/\s+(?:kısar\s*mısın(?:ız)?|azaltır\s*mısın(?:ız)?)$/i, " kıs")
+    .trim();
   if (!cmd) return null;
   const lower = cmd.toLowerCase();
 
@@ -699,6 +709,7 @@ export async function resolveDeviceIntent(
     const res = await fetch("/api/device-intent", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(3800) : undefined,
       body: JSON.stringify({
         command,
         language,

@@ -92,6 +92,7 @@ import {
   Loader2,
   Radio,
   Timer,
+  Sliders,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import {
@@ -968,10 +969,12 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
   const [isLoading, setIsLoading] = useState(false);
   const [showUpgradeAnimation, setShowUpgradeAnimation] = useState(false);
   const initialProStatus = useRef<boolean | null>(null);
+  const prevIsProRef = useRef<boolean | null>(null);
   const [showProWelcome, setShowProWelcome] = useState(false);
   const [edgeGlow, setEdgeGlow] = useState(false);
+  const proAnimTimerRef = useRef<number | null>(null);
+  const edgeGlowTimerRef = useRef<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tempName, setTempName] = useState(user.name);
   const [allUsers, setAllUsers] = useState<any[]>([]);
   const [isAdminPanelOpen, setIsAdminPanelOpen] = useState(false);
   const [selectedUserForDetail, setSelectedUserForDetail] = useState<any | null>(null);
@@ -1509,33 +1512,39 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
     } catch {}
   }, [user]);
 
-  useEffect(() => {
-    if (user && initialProStatus.current === null) {
-      initialProStatus.current = user.isPro || false;
-    }
-  }, [user]);
+  const triggerProTransition = (openWelcome = true) => {
+    if (proAnimTimerRef.current) window.clearTimeout(proAnimTimerRef.current);
+    if (edgeGlowTimerRef.current) window.clearTimeout(edgeGlowTimerRef.current);
+    setShowUpgradeAnimation(true);
+    setEdgeGlow(true);
+    proAnimTimerRef.current = window.setTimeout(() => {
+      setShowUpgradeAnimation(false);
+      if (openWelcome) {
+        setShowProWelcome(true);
+      }
+      edgeGlowTimerRef.current = window.setTimeout(() => {
+        setEdgeGlow(false);
+      }, 2200);
+    }, 1850);
+  };
 
   useEffect(() => {
-    // Only play the animation if they were PRO on initial load of this session
-    if (initialProStatus.current === true && user?.isPro) {
+    if (!user) return;
+    if (initialProStatus.current === null) {
+      initialProStatus.current = user.isPro || false;
+    }
+    const wasPro = prevIsProRef.current;
+    prevIsProRef.current = !!user.isPro;
+
+    if (user.isPro) {
       try {
         const welcomeKey = `pro_welcome_seen_v3_${user.uid}`;
-        if (localStorage.getItem(welcomeKey) !== "true") {
+        const upgradedLive = wasPro === false;
+        if (upgradedLive || (initialProStatus.current === true && localStorage.getItem(welcomeKey) !== "true")) {
           localStorage.setItem(welcomeKey, "true");
-          // Trigger cooler animation
-          setShowUpgradeAnimation(true);
-          
-          setTimeout(() => {
-            setShowUpgradeAnimation(false);
-            setEdgeGlow(true);
-            setShowProWelcome(true);
-            
-            setTimeout(() => {
-              setEdgeGlow(false);
-            }, 3000);
-          }, 8000); // 8 seconds for the extended animation
+          triggerProTransition(true);
         }
-      } catch (e) {}
+      } catch {}
     }
   }, [user?.isPro, user?.uid]);
 
@@ -1978,6 +1987,9 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
         language,
       });
       applyOutcomeSideEffects(outcome, intent, clean);
+    } catch {
+      // If device intent fails or cannot execute as an app command, send automatically to chat
+      void handleSend(null, clean);
     } finally {
       setTimeout(() => {
         setWakePhase(wakeEnabledRef.current ? "listening" : "idle");
@@ -2484,55 +2496,63 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
     };
 
     try {
-      try {
-        await setDoc(
-          doc(
-            db,
-            "users",
-            user.uid,
-            "sessions",
-            targetSessionId,
-            "messages",
-            userMsg.id,
-          ),
-          cleanForFirestore({
-            ...userMsg,
-            timestamp: Timestamp.now(),
-          }),
-        );
-      } catch (err) {
-        handleFirestoreError(
-          err,
-          OperationType.WRITE,
-          `users/${user.uid}/sessions/${targetSessionId}/messages/${userMsg.id}`,
-        );
-      }
+      // Persist user message and session metadata asynchronously so network/Firestore latency never delays AI responses
+      void (async () => {
+        try {
+          await setDoc(
+            doc(
+              db,
+              "users",
+              user.uid,
+              "sessions",
+              targetSessionId!,
+              "messages",
+              userMsg.id,
+            ),
+            cleanForFirestore({
+              ...userMsg,
+              timestamp: Timestamp.now(),
+            }),
+          );
+        } catch (err) {
+          handleFirestoreError(
+            err,
+            OperationType.WRITE,
+            `users/${user.uid}/sessions/${targetSessionId}/messages/${userMsg.id}`,
+          );
+        }
+      })();
 
-      try {
-        await setDoc(
-          doc(db, "users", user.uid, "sessions", targetSessionId),
-          {
-            updatedAt: serverTimestamp(),
-            title: resolvedTitle,
-          },
-          { merge: true },
-        );
-      } catch (err) {
-        handleFirestoreError(
-          err,
-          OperationType.UPDATE,
-          `users/${user.uid}/sessions/${targetSessionId}`,
-        );
-      }
+      void (async () => {
+        try {
+          await setDoc(
+            doc(db, "users", user.uid, "sessions", targetSessionId!),
+            {
+              updatedAt: serverTimestamp(),
+              title: resolvedTitle,
+            },
+            { merge: true },
+          );
+        } catch (err) {
+          handleFirestoreError(
+            err,
+            OperationType.UPDATE,
+            `users/${user.uid}/sessions/${targetSessionId}`,
+          );
+        }
+      })();
 
-      await incrementUsage("messages");
+      void incrementUsage("messages").catch(() => {});
 
       let locationToPass = currentLocation;
       const isLocationQuery = /neredeyim|nerede|konum|neresi|nereye|yakın|eczane|hava durumu|hastane|kafe|restoran|harita|bölge/i.test(text);
       if (isLocationQuery && !locationToPass && typeof navigator !== "undefined" && navigator.geolocation) {
         try {
-          locationToPass = await locationService.getCurrentLocation(false);
-          setCurrentLocation(locationToPass);
+          locationToPass = await Promise.race([
+            locationService.getCurrentLocation(false),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+          ]);
+          if (locationToPass) setCurrentLocation(locationToPass);
         } catch {}
       }
 
@@ -2642,37 +2662,6 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
         images: finalImages,
       };
 
-      try {
-        await setDoc(
-          doc(
-            db,
-            "users",
-            user.uid,
-            "sessions",
-            targetSessionId,
-            "messages",
-            modelMsgId,
-          ),
-          cleanForFirestore({
-            id: modelMsgId,
-            role: "model",
-            text: finalResponseText,
-            sources: finalSources,
-            isDeep: isDeepMode,
-            grounded: finalGrounded,
-            imageUrl: finalImageUrl,
-            images: finalImages,
-            timestamp: Timestamp.now(),
-          }),
-        );
-      } catch (err) {
-        handleFirestoreError(
-          err,
-          OperationType.WRITE,
-          `users/${user.uid}/sessions/${targetSessionId}/messages/${modelMsgId}`,
-        );
-      }
-
       setSessions((prev) =>
         prev.map((s) =>
           s.id === targetSessionId
@@ -2686,6 +2675,39 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
             : s,
         ),
       );
+
+      void (async () => {
+        try {
+          await setDoc(
+            doc(
+              db,
+              "users",
+              user.uid,
+              "sessions",
+              targetSessionId!,
+              "messages",
+              modelMsgId,
+            ),
+            cleanForFirestore({
+              id: modelMsgId,
+              role: "model",
+              text: finalResponseText,
+              sources: finalSources,
+              isDeep: isDeepMode,
+              grounded: finalGrounded,
+              imageUrl: finalImageUrl,
+              images: finalImages,
+              timestamp: Timestamp.now(),
+            }),
+          );
+        } catch (err) {
+          handleFirestoreError(
+            err,
+            OperationType.WRITE,
+            `users/${user.uid}/sessions/${targetSessionId}/messages/${modelMsgId}`,
+          );
+        }
+      })();
 
       // Background completion notification if user switched chat or tab/window
       const switchedSession = targetSessionId !== activeSessionIdRef.current;
@@ -3101,7 +3123,11 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
       </aside>
 
       {/* Main Content Split Container */}
-      <div className="flex-1 flex min-w-0 relative overflow-hidden bg-transparent">
+      <div
+        className={`flex-1 flex min-w-0 relative overflow-hidden bg-transparent transition-shadow duration-700 ${
+          edgeGlow ? "ring-1 ring-inset ring-amber-400/35 shadow-[inset_0_0_48px_rgba(245,158,11,0.12)]" : ""
+        }`}
+      >
         {/* Chat Area */}
         <div className="flex-1 flex flex-col min-w-0 relative z-10 bg-transparent">
           {/* Mobile Overlay */}
@@ -3180,12 +3206,16 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
                     <button
                       type="button"
                       onClick={() => {
+                        const wasPro = selectedModel === "cnr-pro";
                         setSelectedModel("cnr-pro");
                         setIsModelDropdownOpen(false);
+                        if (!wasPro) {
+                          triggerProTransition(true);
+                        }
                       }}
                       className={`w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between transition-colors ${
                         selectedModel === "cnr-pro"
-                          ? "bg-blue-600/15 text-blue-400 font-semibold"
+                          ? "bg-amber-500/15 text-amber-400 font-semibold"
                           : theme === "dark" ? "hover:bg-white/[0.06] text-zinc-300" : "hover:bg-slate-100 text-slate-700"
                       }`}
                     >
@@ -3224,21 +3254,6 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
                 language={language}
                 compact
               />
-              <button
-                type="button"
-                onClick={() => setIsDeviceControlModalOpen(true)}
-                className={`flex items-center gap-1.5 px-2.5 h-9 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  wakeEnabled
-                    ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
-                    : theme === "dark"
-                      ? "bg-white/[0.04] border-white/[0.08] text-zinc-300 hover:bg-white/[0.08]"
-                      : "bg-white/80 border-slate-200 text-slate-700 hover:bg-slate-100"
-                }`}
-                title="Hey CNR ve Cihaz Kontrolü"
-              >
-                <Radio size={14} />
-                <span className="hidden md:inline">Hey CNR</span>
-              </button>
               {isFounder && (
                 <button
                   type="button"
@@ -3706,7 +3721,7 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
                     )}
                     <button
                       type="button"
-                      onClick={() => setIsDeviceControlModalOpen(true)}
+                      onClick={() => setIsSettingsOpen(true)}
                       className={`text-[11px] font-medium hover:underline ${theme === "dark" ? "text-zinc-400" : "text-slate-600"}`}
                     >
                       Ayarlar
@@ -3814,24 +3829,6 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleWake(!wakeEnabled)}
-                        className={`h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-semibold border transition-colors shrink-0 ${
-                          wakeEnabled
-                            ? wakePhase === "error"
-                              ? "bg-red-500/15 border-red-500/35 text-red-400"
-                              : "bg-emerald-500/15 border-emerald-500/35 text-emerald-400"
-                            : theme === "dark"
-                              ? "border-transparent text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                              : "border-transparent text-zinc-500 hover:bg-zinc-200 hover:text-zinc-800"
-                        }`}
-                        title={wakeEnabled ? "Hey CNR dinlemesini durdur" : "Hey CNR eller serbest dinlemeyi başlat"}
-                      >
-                        <Radio size={14} className={wakeEnabled && wakePhase !== "error" ? "animate-pulse" : ""} />
-                        <span className="hidden sm:inline">Hey CNR</span>
-                      </button>
-
                       <button
                         type="button"
                         onClick={toggleRecording}
@@ -4210,61 +4207,98 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
               </div>
 
               <div className="p-6 space-y-6 overflow-y-auto custom-scrollbar">
+                {/* Hey CNR Settings (Replaced name editor) */}
                 <div className="space-y-3">
                   <label
                     className={`block text-xs font-semibold ml-1 ${theme === "dark" ? "text-zinc-400" : "text-slate-500"}`}
                   >
-                    {t.profile}
+                    Hey CNR Ayarları
                   </label>
                   <div
                     className={`border rounded-2xl p-4 space-y-4 ${theme === "dark" ? "bg-white/[0.03] border-white/[0.08]" : "bg-slate-50/85 border-slate-200"}`}
                   >
-                    <div className="flex items-center gap-3.5">
-                      <div className="w-11 h-11 bg-blue-600 rounded-xl flex items-center justify-center text-white font-bold text-base">
-                        {user.name[0]}
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Radio
+                          size={18}
+                          className={
+                            wakePhase === "error"
+                              ? "text-red-400 shrink-0"
+                              : wakeEnabled
+                                ? "text-emerald-500 shrink-0"
+                                : theme === "dark"
+                                  ? "text-zinc-400 shrink-0"
+                                  : "text-slate-500 shrink-0"
+                          }
+                        />
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold">Hey CNR Sesli Erişim</p>
+                          <p className={`text-[11px] truncate ${theme === "dark" ? "text-zinc-400" : "text-slate-500"}`}>
+                            {wakePhase === "error"
+                              ? (wakeStatusText || "Mikrofon izni veya cihaz kontrolü gerekiyor")
+                              : wakePhase === "starting"
+                                ? "Mikrofon başlatılıyor..."
+                                : wakeEnabled
+                                  ? "Dinliyor — komut veya sohbet sorusu söyleyebilirsiniz"
+                                  : "Kapalı — tek dokunuşla sürekli dinlemeyi açın"}
+                          </p>
+                        </div>
                       </div>
-                      <div className="flex-1 overflow-hidden">
-                        <p className="font-semibold truncate text-sm">{user.name}</p>
-                        <p className={`text-xs truncate ${theme === "dark" ? "text-zinc-400" : "text-slate-500"}`}>
-                          {user.email || "Kullanıcı"} · {user.email === OWNER_EMAIL ? t.adminKurucu : t.adminMember}
-                        </p>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleWake(!wakeEnabled)}
+                        aria-label="Hey CNR Sesli Erişim"
+                        className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ${wakeEnabled ? "bg-emerald-500" : theme === "dark" ? "bg-zinc-700" : "bg-slate-300"}`}
+                      >
+                        <div
+                          className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${wakeEnabled ? "right-1" : "left-1"}`}
+                        />
+                      </button>
                     </div>
 
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-medium text-zinc-500 ml-1">
-                        {t.fullName}
-                      </label>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={tempName}
-                          onChange={(e) => setTempName(e.target.value)}
-                          className={`flex-1 bg-transparent border rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:border-blue-500/60 transition-colors ${theme === "dark" ? "border-white/[0.1] text-white" : "border-slate-200 text-slate-900"}`}
-                        />
-                        <button
-                          onClick={async () => {
-                            if (tempName.trim()) {
-                              await profileService.updateProfile(user.uid, {
-                                name: tempName.trim(),
-                              });
-                              setUser((prev: any) => ({
-                                ...prev,
-                                name: tempName.trim(),
-                              }));
-                              alert(language === 'tr' ? 'Profil adı güncellendi.' : 'Profile name updated.');
-                            }
-                          }}
-                          className="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-xl text-xs font-semibold transition-colors"
-                        >
-                          {t.update}
-                        </button>
+                    <div className={`pt-3 border-t flex items-center justify-between gap-3 ${theme === "dark" ? "border-white/[0.06]" : "border-slate-200/80"}`}>
+                      <div>
+                        <p className="text-sm font-medium">Açılışta Otomatik Başlat</p>
+                        <p className={`text-[11px] ${theme === "dark" ? "text-zinc-400" : "text-slate-500"}`}>
+                          Uygulama açıldığında Hey CNR otomatik hazır olur
+                        </p>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleAlwaysOnBoot(!alwaysOnBoot)}
+                        aria-label="Açılışta Otomatik Başlat"
+                        className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ${alwaysOnBoot ? "bg-blue-600" : theme === "dark" ? "bg-zinc-700" : "bg-slate-300"}`}
+                      >
+                        <div
+                          className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${alwaysOnBoot ? "right-1" : "left-1"}`}
+                        />
+                      </button>
                     </div>
+
+                    <div className={`pt-3 border-t flex items-center justify-between gap-3 ${theme === "dark" ? "border-white/[0.06]" : "border-slate-200/80"}`}>
+                      <div>
+                        <p className="text-sm font-medium">Arka Plan &amp; Ekran Kilidi Servisi</p>
+                        <p className={`text-[11px] ${theme === "dark" ? "text-zinc-400" : "text-slate-500"}`}>
+                          Ekran açık tutma ve arka plan görev takibi
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => { void handleToggleKeepAlive(!keepAliveEnabled); }}
+                        aria-label="Arka Plan Servisi"
+                        className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ${keepAliveEnabled ? "bg-blue-600" : theme === "dark" ? "bg-zinc-700" : "bg-slate-300"}`}
+                      >
+                        <div
+                          className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${keepAliveEnabled ? "right-1" : "left-1"}`}
+                        />
+                      </button>
+                    </div>
+
                     <button
+                      type="button"
                       onClick={() => {
                         setIsSettingsOpen(false);
-                        setIsProfileOpen(true);
+                        setIsDeviceControlModalOpen(true);
                       }}
                       className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-semibold transition-colors border ${
                         theme === "dark"
@@ -4272,8 +4306,8 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
                           : "bg-white hover:bg-slate-100 text-slate-800 border-slate-200"
                       }`}
                     >
-                      <Heart size={15} className="text-blue-500" />
-                      {t.secureProfileSettings}
+                      <Sliders size={14} className="text-blue-500" />
+                      Uygulamalar, Köprü ve Sistem İzinleri
                     </button>
                   </div>
                 </div>
@@ -4565,29 +4599,6 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
                       </button>
                     </div>
 
-                    <div
-                      className={`flex items-center justify-between p-4 border rounded-2xl ${theme === "dark" ? "bg-white/[0.03] border-white/[0.08]" : "bg-slate-50/85 border-slate-200"}`}
-                    >
-                      <div className="flex items-center gap-3">
-                        <Radio size={17} className={wakeEnabled ? "text-emerald-500" : theme === "dark" ? "text-zinc-400" : "text-slate-500"} />
-                        <div className="flex flex-col">
-                          <span className="text-sm font-medium">Hey CNR &amp; Cihaz Kontrolü</span>
-                          <span className="text-[11px] text-zinc-500">
-                            Sesli tetikleme ve yerel masaüstü / Android köprüsü
-                          </span>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsSettingsOpen(false);
-                          setIsDeviceControlModalOpen(true);
-                        }}
-                        className="px-3.5 py-1.5 text-xs font-semibold bg-blue-500/12 text-blue-400 rounded-xl hover:bg-blue-500/20 transition-colors whitespace-nowrap"
-                      >
-                        Yönet
-                      </button>
-                    </div>
                   </div>
                 </div>
 
@@ -4767,47 +4778,51 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
-            exit={{ opacity: 0, transition: { duration: 0.6 } }}
-            className="fixed inset-0 z-[200] cnr-ambient-dark backdrop-blur-2xl flex flex-col items-center justify-center overflow-hidden"
+            exit={{ opacity: 0, transition: { duration: 0.35 } }}
+            onClick={() => {
+              if (proAnimTimerRef.current) window.clearTimeout(proAnimTimerRef.current);
+              setShowUpgradeAnimation(false);
+              setShowProWelcome(true);
+            }}
+            className="fixed inset-0 z-[200] bg-[#070a12]/90 backdrop-blur-2xl flex flex-col items-center justify-center overflow-hidden cursor-pointer select-none"
           >
-            <div className="relative z-10 flex flex-col items-center justify-center space-y-6 text-center px-6">
-              <div className="flex items-center space-x-3">
-                <motion.h1
-                  initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.6 }}
-                  className="text-4xl md:text-5xl font-bold text-white tracking-tight"
-                >
+            {/* Subtle luminous radial glow */}
+            <motion.div
+              initial={{ opacity: 0, scale: 0.7 }}
+              animate={{ opacity: [0, 0.9, 0.55], scale: [0.7, 1.08, 1] }}
+              transition={{ duration: 1.5, ease: "easeOut" }}
+              className="pointer-events-none absolute w-[420px] h-[420px] rounded-full bg-radial from-amber-400/20 via-blue-500/10 to-transparent blur-3xl"
+            />
+            <div className="relative z-10 flex flex-col items-center justify-center space-y-4 text-center px-6">
+              <motion.div
+                initial={{ opacity: 0, scale: 0.92, y: 10 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+                className="flex items-baseline gap-2.5"
+              >
+                <span className="text-4xl md:text-5xl font-bold text-white tracking-tight">
                   CNR
-                </motion.h1>
-                <motion.span
-                  initial={{ opacity: 0, scale: 0.9 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ delay: 0.4, duration: 0.5 }}
-                  className="text-4xl md:text-5xl font-bold text-amber-400"
-                >
+                </span>
+                <span className="text-4xl md:text-5xl font-bold text-amber-400 tracking-tight">
                   PRO
-                </motion.span>
-              </div>
+                </span>
+              </motion.div>
 
-              <div className="flex flex-col items-center space-y-2">
-                <motion.p
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ delay: 1.0, duration: 0.6 }}
-                  className="text-base md:text-lg text-zinc-400 font-medium"
-                >
-                  {t.proAnimUpgrading}
-                </motion.p>
-                <motion.p
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ delay: 2.0, duration: 0.6 }}
-                  className="text-lg md:text-xl text-amber-400 font-semibold"
-                >
-                  {t.proAnimAiActive}
-                </motion.p>
-              </div>
+              <motion.div
+                initial={{ opacity: 0, scaleX: 0.3 }}
+                animate={{ opacity: 1, scaleX: 1 }}
+                transition={{ delay: 0.25, duration: 0.6, ease: "easeOut" }}
+                className="w-28 h-[2px] rounded-full bg-gradient-to-r from-transparent via-amber-400/80 to-transparent"
+              />
+
+              <motion.p
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: 0.45, duration: 0.45 }}
+                className="text-sm md:text-base text-zinc-300 font-medium tracking-wide"
+              >
+                {t.proAnimAiActive}
+              </motion.p>
             </div>
           </motion.div>
         )}
@@ -4815,66 +4830,53 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
 
       <AnimatePresence>
         {showProWelcome && (
-          <div className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-black/70 backdrop-blur-md">
+          <div
+            className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-black/60 backdrop-blur-md"
+            onClick={() => setShowProWelcome(false)}
+          >
             <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: 16 }}
+              initial={{ opacity: 0, scale: 0.95, y: 12 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 12 }}
-              className="w-full max-w-xl max-h-[90vh] overflow-y-auto custom-scrollbar p-6 sm:p-8 rounded-3xl shadow-2xl bg-[#10141f]/90 backdrop-blur-2xl border border-amber-500/25 relative"
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              transition={{ duration: 0.25 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md p-6 sm:p-7 rounded-3xl shadow-2xl bg-[#10141f]/95 backdrop-blur-2xl border border-amber-500/25 relative text-center"
             >
-              <div className="relative z-10">
-                <div className="flex justify-center mb-5">
-                  <div className="w-14 h-14 bg-amber-500/15 border border-amber-500/30 rounded-2xl flex items-center justify-center">
-                    <Sparkles className="text-amber-400 w-7 h-7" />
-                  </div>
+              <div className="flex justify-center mb-4">
+                <div className="w-12 h-12 bg-amber-500/15 border border-amber-500/30 rounded-2xl flex items-center justify-center">
+                  <Sparkles className="text-amber-400 w-6 h-6" />
                 </div>
-
-                <h2 className="text-2xl font-bold text-center text-white mb-2 tracking-tight">
-                  {t.proWelcomeTitle}
-                </h2>
-                <p className="text-zinc-400 text-center text-sm mb-6">
-                  {t.proWelcomeSubtitle}
-                </p>
-
-                <div className="space-y-3 mb-6">
-                  <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/[0.08] flex items-start gap-3.5">
-                    <div className="p-2 bg-amber-500/15 text-amber-400 rounded-xl shrink-0 mt-0.5">
-                      <Cpu size={18} />
-                    </div>
-                    <div>
-                      <h4 className="text-white text-sm font-semibold mb-0.5">{t.proFeature1Title}</h4>
-                      <p className="text-xs text-zinc-400 leading-relaxed">{t.proFeature1Desc}</p>
-                    </div>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/[0.08] flex items-start gap-3.5">
-                    <div className="p-2 bg-blue-500/15 text-blue-400 rounded-xl shrink-0 mt-0.5">
-                      <Zap size={18} />
-                    </div>
-                    <div>
-                      <h4 className="text-white text-sm font-semibold mb-0.5">{t.proFeature2Title}</h4>
-                      <p className="text-xs text-zinc-400 leading-relaxed">{t.proFeature2Desc}</p>
-                    </div>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/[0.08] flex items-start gap-3.5">
-                    <div className="p-2 bg-emerald-500/15 text-emerald-400 rounded-xl shrink-0 mt-0.5">
-                      <Search size={18} />
-                    </div>
-                    <div>
-                      <h4 className="text-white text-sm font-semibold mb-0.5">{t.proFeature3Title}</h4>
-                      <p className="text-xs text-zinc-400 leading-relaxed">{t.proFeature3Desc}</p>
-                    </div>
-                  </div>
-                </div>
-
-                <button
-                  onClick={() => setShowProWelcome(false)}
-                  className="w-full py-3 bg-white text-zinc-950 hover:bg-zinc-200 rounded-xl font-semibold text-sm transition-colors flex items-center justify-center"
-                >
-                  {t.proWelcomeStartBtn}
-                </button>
               </div>
+
+              <h2 className="text-xl font-bold text-white mb-1.5 tracking-tight">
+                {t.proWelcomeTitle}
+              </h2>
+              <p className="text-zinc-400 text-xs sm:text-sm mb-5 leading-relaxed">
+                {t.proWelcomeSubtitle}
+              </p>
+
+              <div className="grid grid-cols-3 gap-2 mb-5 text-left">
+                <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/[0.07]">
+                  <Cpu size={16} className="text-amber-400 mb-1.5" />
+                  <p className="text-[11px] font-semibold text-zinc-200 leading-tight">{t.proFeature1Title}</p>
+                </div>
+                <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/[0.07]">
+                  <Zap size={16} className="text-blue-400 mb-1.5" />
+                  <p className="text-[11px] font-semibold text-zinc-200 leading-tight">{t.proFeature2Title}</p>
+                </div>
+                <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/[0.07]">
+                  <Search size={16} className="text-emerald-400 mb-1.5" />
+                  <p className="text-[11px] font-semibold text-zinc-200 leading-tight">{t.proFeature3Title}</p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowProWelcome(false)}
+                className="w-full py-2.5 bg-amber-400 text-zinc-950 hover:bg-amber-300 rounded-xl font-semibold text-sm transition-colors flex items-center justify-center"
+              >
+                {t.proWelcomeStartBtn}
+              </button>
             </motion.div>
           </div>
         )}

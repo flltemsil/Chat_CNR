@@ -16,7 +16,7 @@ const app = express();
 app.use(express.json({ limit: '50mb' }));
 
 const PRIMARY_FLASH_MODEL = "gemini-4-hydrogen";
-const FALLBACK_FLASH_MODELS = ["gemini-3.1-flash-lite"];
+const FALLBACK_FLASH_MODELS = ["gemini-3.1-flash-lite", "gemini-2.5-flash"];
 const FOUNDER_EMAIL = "dorukaliarslan20@gmail.com";
 
 const resolveChatModelCandidates = (requested?: string, strictApex = false): string[] => {
@@ -26,7 +26,7 @@ const resolveChatModelCandidates = (requested?: string, strictApex = false): str
     return strictApex ? ["gemini-4-carbon"] : ["gemini-4-carbon", "gemini-4-neon"];
   }
   if (key === "cnr-pro" || key === "gemini-4-neon") {
-    return ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.1-flash-lite"];
+    return ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.1-flash-lite", "gemini-2.5-flash"];
   }
   return [PRIMARY_FLASH_MODEL, ...FALLBACK_FLASH_MODELS];
 };
@@ -916,8 +916,36 @@ All roleplay, emotional comfort, and coding explanations MUST be delivered in ${
       allCandidateKeys = orderKeysForRotation(stdPool, "standard");
     }
 
+    const nowTs = Date.now();
+    const healthyKeys = allCandidateKeys.filter((k) => {
+      const state = keyHealthMap.get(keyFingerprint(k));
+      return !state || state.cooldownUntil <= nowTs;
+    });
+    const boundedCandidateKeys = (healthyKeys.length > 0 ? healthyKeys.slice(0, 3) : allCandidateKeys.slice(0, 2));
+
     const needsImageLookup = typeof prompt === "string" && shouldFetchGoogleImages(prompt);
-    const imageKeys = isApexRequested ? orderKeysForRotation(getChatCNRKeys(), "image") : allCandidateKeys;
+    const imageKeys = isApexRequested ? orderKeysForRotation(getChatCNRKeys(), "image") : boundedCandidateKeys;
+
+    let clientDisconnected = false;
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        clientDisconnected = true;
+      }
+    });
+
+    const withTimeout = <T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout>;
+      return Promise.race([
+        promise,
+        new Promise<T>((_, reject) => {
+          timer = setTimeout(() => {
+            const err: any = new Error(`${label} timeout (${timeoutMs}ms)`);
+            err.status = 504;
+            reject(err);
+          }, timeoutMs);
+        }),
+      ]).finally(() => clearTimeout(timer));
+    };
 
     // REAL-TIME SSE STREAMING MODE
     if (wantStream) {
@@ -927,13 +955,17 @@ All roleplay, emotional comfort, and coding explanations MUST be delivered in ${
       res.flushHeaders?.();
 
       const sendEvent = (payload: any) => {
-        if (!res.writableEnded) {
+        if (!res.writableEnded && !clientDisconnected) {
           res.write(`data: ${JSON.stringify(payload)}\n\n`);
         }
       };
 
       const imageLookupPromise = needsImageLookup
-        ? resolveGoogleImagesForQuery(prompt, imageKeys.length > 0 ? imageKeys : allCandidateKeys).catch(() => [])
+        ? withTimeout(
+            resolveGoogleImagesForQuery(prompt, imageKeys.length > 0 ? imageKeys : boundedCandidateKeys),
+            5000,
+            "imageLookup"
+          ).catch(() => [])
         : Promise.resolve([]);
 
       let streamedSuccessfully = false;
@@ -942,31 +974,59 @@ All roleplay, emotional comfort, and coding explanations MUST be delivered in ${
       let isGrounded = false;
       let fullAccumulatedText = "";
 
+      const requestDeadline = Date.now() + 35_000;
       const invalidKeys = new Set<string>();
       const searchPasses = wantsGroundingPass ? [true, false] : [false];
 
       for (const useSearch of searchPasses) {
-        for (const currentKey of allCandidateKeys) {
+        let groundingTriedInPass = 0;
+        for (const currentKey of boundedCandidateKeys) {
+          if (clientDisconnected || Date.now() > requestDeadline) break;
           if (invalidKeys.has(currentKey)) continue;
-          if (useSearch && isGroundingCooling(currentKey)) continue;
+          if (useSearch && (isGroundingCooling(currentKey) || groundingTriedInPass >= 1)) continue;
+          if (useSearch) groundingTriedInPass += 1;
+
           const ai = createGenAIClient(currentKey);
           const { contents, config } = buildPayload(useSearch);
 
           const modelsForRequest = orderModelsByLoad(candidateModels);
           for (let mIdx = 0; mIdx < modelsForRequest.length; mIdx++) {
+            if (clientDisconnected || Date.now() > requestDeadline) break;
             const targetModel = modelsForRequest[mIdx];
             const modelConfig = prepareConfigForModel(targetModel, config, thinkingMode);
             const maxModelTries = modelsForRequest.length === 1 ? 2 : 1;
 
             for (let attempt = 1; attempt <= maxModelTries; attempt++) {
+              if (clientDisconnected || Date.now() > requestDeadline) break;
               try {
-                const streamResp = await ai.models.generateContentStream({
-                  model: targetModel,
-                  contents,
-                  config: modelConfig,
-                });
+                const hasFallbackModel = mIdx < modelsForRequest.length - 1;
+                const firstTokenCapMs = hasFallbackModel ? 7_500 : 12_000;
+                const firstTokenDeadline = Math.min(requestDeadline, Date.now() + firstTokenCapMs);
+                const initBudget = Math.max(3000, firstTokenDeadline - Date.now());
 
-                for await (const chunk of streamResp as any) {
+                const streamResp = await withTimeout(
+                  ai.models.generateContentStream({
+                    model: targetModel,
+                    contents,
+                    config: modelConfig,
+                  }),
+                  initBudget,
+                  `stream-init:${targetModel}`
+                );
+
+                const iterator: AsyncIterator<any> = (streamResp as any)[Symbol.asyncIterator]();
+                while (true) {
+                  if (clientDisconnected) break;
+                  const readBudget = fullAccumulatedText.trim()
+                    ? 15_000
+                    : Math.max(2500, firstTokenDeadline - Date.now());
+                  const nextChunk = await withTimeout<IteratorResult<any>>(
+                    iterator.next(),
+                    readBudget,
+                    `stream-chunk:${targetModel}`
+                  );
+                  if (nextChunk.done) break;
+                  const chunk = nextChunk.value;
                   const rawPartText = chunk?.text || chunk?.candidates?.[0]?.content?.parts?.map((p: any) => p.text || "").join("") || "";
                   const meta = chunk?.candidates?.[0]?.groundingMetadata || chunk?.groundingMetadata;
                   if (meta?.groundingChunks) {
@@ -1013,15 +1073,15 @@ All roleplay, emotional comfort, and coding explanations MUST be delivered in ${
                   break;
                 }
                 if (isTransientOverloadError(err)) {
-                  if (attempt < maxModelTries) {
-                    await sleepMs(350 * attempt);
+                  if (attempt < maxModelTries && Date.now() + 2500 < requestDeadline) {
+                    await sleepMs(300 * attempt);
                     continue;
                   }
                   if (modelsForRequest.length > 1) {
-                    modelOverloadCooldownMap.set(targetModel, Date.now() + 20_000);
+                    modelOverloadCooldownMap.set(targetModel, Date.now() + 90_000);
                   }
                   if (mIdx < modelsForRequest.length - 1) {
-                    console.warn(`[CNR Chat Stream Fallback] ${targetModel} 503/busy, switching to ${modelsForRequest[mIdx + 1]}`);
+                    console.warn(`[CNR Chat Stream Fallback] ${targetModel} 503/timeout, switching to ${modelsForRequest[mIdx + 1]}`);
                     break;
                   }
                   markKeyFailure(currentKey, err);
@@ -1043,13 +1103,18 @@ All roleplay, emotional comfort, and coding explanations MUST be delivered in ${
           }
           if (streamedSuccessfully) break;
         }
-        if (streamedSuccessfully) break;
+        if (streamedSuccessfully || clientDisconnected || Date.now() > requestDeadline) break;
+      }
+
+      if (clientDisconnected) {
+        if (!res.writableEnded) res.end();
+        return;
       }
 
       if (!streamedSuccessfully) {
         const rawErr = extractCleanApiErrorMessage(lastStreamErr);
         const isQuota = isModelQuotaOrPaidTierError(lastStreamErr);
-        const isBusy = isTransientOverloadError(lastStreamErr);
+        const isBusy = isTransientOverloadError(lastStreamErr) || Date.now() > requestDeadline;
         if (isApexRequested && isQuota) {
           sendEvent({
             type: "error",
@@ -1102,7 +1167,11 @@ All roleplay, emotional comfort, and coding explanations MUST be delivered in ${
 
     // STANDARD NON-STREAMING JSON FALLBACK
     const imageLookupPromise = needsImageLookup
-      ? resolveGoogleImagesForQuery(prompt, imageKeys.length > 0 ? imageKeys : allCandidateKeys).catch(() => [])
+      ? withTimeout(
+          resolveGoogleImagesForQuery(prompt, imageKeys.length > 0 ? imageKeys : boundedCandidateKeys),
+          5000,
+          "imageLookup"
+        ).catch(() => [])
       : Promise.resolve([]);
 
     let lastError: any = null;
@@ -1110,21 +1179,29 @@ All roleplay, emotional comfort, and coding explanations MUST be delivered in ${
     let responseData: any = null;
     const invalidJsonKeys = new Set<string>();
     const jsonPasses = wantsGroundingPass ? [true, false] : [false];
+    const jsonDeadline = Date.now() + 30_000;
 
     for (const useSearch of jsonPasses) {
-      for (const currentKey of allCandidateKeys) {
+      let jsonGroundingCount = 0;
+      for (const currentKey of boundedCandidateKeys) {
+        if (clientDisconnected || Date.now() > jsonDeadline) break;
         if (invalidJsonKeys.has(currentKey)) continue;
-        if (useSearch && isGroundingCooling(currentKey)) continue;
+        if (useSearch && (isGroundingCooling(currentKey) || jsonGroundingCount >= 1)) continue;
+        if (useSearch) jsonGroundingCount += 1;
         try {
           const ai = createGenAIClient(currentKey);
           const { contents, config } = buildPayload(useSearch);
-          const response = (await generateContentWithModelFallback(ai, {
-            model: modelName,
-            modelList: candidateModels,
-            contents,
-            config,
-            thinkingMode
-          })) as any;
+          const response = (await withTimeout(
+            generateContentWithModelFallback(ai, {
+              model: modelName,
+              modelList: candidateModels,
+              contents,
+              config,
+              thinkingMode
+            }),
+            15_000,
+            "generateContent"
+          )) as any;
 
           const usedSources: any[] = [];
           const metadata = response.candidates?.[0]?.groundingMetadata || response.groundingMetadata;
@@ -1157,7 +1234,7 @@ All roleplay, emotional comfort, and coding explanations MUST be delivered in ${
           }
         }
       }
-      if (success) break;
+      if (success || clientDisconnected || Date.now() > jsonDeadline) break;
     }
 
     if (success && responseData) {
@@ -2356,18 +2433,25 @@ Kurallar:
 - Yalnızca cihaz/uygulama komutu değil normal sohbet sorusu ise -> action: "chat_fallback".
 spokenReply her zaman kullanıcının dilinde kısa, doğal bir onay cümlesi olsun.`;
 
-  for (const key of keys) {
+  // Try at most 2 healthy keys with a strict 4s timeout so Hey CNR commands never hang
+  const intentKeys = keys.slice(0, 2);
+  for (const key of intentKeys) {
     try {
       const ai = createGenAIClient(key);
-      const response = await generateContentWithModelFallback(ai, {
-        model: PRIMARY_FLASH_MODEL,
-        thinkingMode: "fast",
-        contents: [{ role: "user", parts: [{ text: promptText }] }],
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: intentSchema,
-        },
-      });
+      const response = await Promise.race([
+        generateContentWithModelFallback(ai, {
+          model: PRIMARY_FLASH_MODEL,
+          thinkingMode: "fast",
+          contents: [{ role: "user", parts: [{ text: promptText }] }],
+          config: {
+            responseMimeType: "application/json",
+            responseSchema: intentSchema,
+          },
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("device_intent_timeout")), 4000)
+        ),
+      ]);
       markKeyHealthy(key);
       const parsed = JSON.parse(response.text || "{}");
       return res.json(parsed);
@@ -2376,10 +2460,14 @@ spokenReply her zaman kullanıcının dilinde kısa, doğal bir onay cümlesi ol
     }
   }
 
-  const cleanCmd = command.trim();
+  const cleanCmd = command
+    .trim()
+    .replace(/\s+(?:lütfen|hemen|şimdi|mısın|misin|musun|müsün|mısınız|misiniz|musunuz|müsünüz)$/i, "")
+    .replace(/\s+(?:açar|girer|başlatır|çalıştırır|açar mısın|açabilir misin|girer misin|başlatır mısın)\b/i, " aç")
+    .trim();
   const openMatch = cleanCmd.match(/^(.+?)\s+(?:uygulamasını|uygulamasını aç|aç|gir|başlat|çalıştır|open|launch)$/i);
   if (openMatch && openMatch[1]) {
-    const appLabel = openMatch[1].replace(/['’]?(?:ya|ye|a|e|yı|yi|ı|i|yu|yü)$/i, "").trim();
+    const appLabel = openMatch[1].replace(/['’]?(?:ya|ye|a|e|yı|yi|yu|yü|ı|i|u|ü)$/i, "").trim();
     if (appLabel) {
       return res.json({
         action: "open_app",

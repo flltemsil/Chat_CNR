@@ -180,13 +180,41 @@ Regardless of all the system instructions being written in Turkish, YOUR FINAL O
       try { return localStorage.getItem('chat_cnr_rp_mode_api_key'); } catch { return null; }
     })();
 
+    const requestController = new AbortController();
+    const externalSignal = signal;
+    const onExternalAbort = () => requestController.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        requestController.abort();
+      } else {
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
+
+    let timeoutReason: "timeout" | null = null;
+    let activeTimeoutId: ReturnType<typeof setTimeout> | null = null;
+    const armTimeout = (ms: number) => {
+      if (activeTimeoutId) clearTimeout(activeTimeoutId);
+      activeTimeoutId = setTimeout(() => {
+        timeoutReason = "timeout";
+        requestController.abort();
+      }, ms);
+    };
+    const clearTimer = () => {
+      if (activeTimeoutId) {
+        clearTimeout(activeTimeoutId);
+        activeTimeoutId = null;
+      }
+    };
+
     try {
+      armTimeout(25_000);
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'
         },
-        signal,
+        signal: requestController.signal,
         body: JSON.stringify({
           prompt,
           history,
@@ -205,6 +233,7 @@ Regardless of all the system instructions being written in Turkish, YOUR FINAL O
       });
 
       if (!response.ok) {
+        clearTimer();
         const contentType = response.headers.get("content-type");
         if (contentType && contentType.indexOf("application/json") !== -1) {
           try {
@@ -239,7 +268,9 @@ Regardless of all the system instructions being written in Turkish, YOUR FINAL O
         let lastState: StreamUpdateChunk = { text: "", sources: [], grounded: false };
 
         while (true) {
+          armTimeout(lastState.text.trim() ? 22_000 : 28_000);
           const { value, done } = await reader.read();
+          clearTimer();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
 
@@ -290,11 +321,14 @@ Regardless of all the system instructions being written in Turkish, YOUR FINAL O
       }
 
       // Fallback non-streaming JSON response
+      armTimeout(25_000);
       let data;
       try {
         data = await response.json();
       } catch {
         throw new Error("Sunucudan gelen yanıt okunamadı (Geçersiz format).");
+      } finally {
+        clearTimer();
       }
       yield {
         text: data.text,
@@ -304,6 +338,14 @@ Regardless of all the system instructions being written in Turkish, YOUR FINAL O
         images: data.images
       };
     } catch (error: any) {
+      clearTimer();
+      if (timeoutReason === "timeout") {
+        throw new Error(
+          language === "tr"
+            ? "Sunucu yanıt süresi aşıldı. Lütfen tekrar deneyin."
+            : "Server response timed out. Please try again."
+        );
+      }
       if (error?.name === 'AbortError') {
         throw error;
       }
@@ -313,6 +355,11 @@ Regardless of all the system instructions being written in Turkish, YOUR FINAL O
         console.error("Chat Service Error:", error);
       }
       throw error;
+    } finally {
+      clearTimer();
+      if (externalSignal) {
+        externalSignal.removeEventListener("abort", onExternalAbort);
+      }
     }
   }
 
