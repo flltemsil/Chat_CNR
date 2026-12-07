@@ -78,6 +78,22 @@ const isModelQuotaOrPaidTierError = (err: any): boolean => {
   );
 };
 
+const isTransientOverloadError = (err: any): boolean => {
+  const msg = String(err?.message || err || "").toLowerCase();
+  const status = Number(err?.status || err?.code || 0);
+  return (
+    status === 503 ||
+    status === 502 ||
+    status === 504 ||
+    msg.includes("503") ||
+    msg.includes("unavailable") ||
+    msg.includes("high demand") ||
+    msg.includes("overloaded") ||
+    msg.includes("try again later") ||
+    msg.includes("deadline_exceeded")
+  );
+};
+
 const isKeyAuthOrQuotaError = (err: any): boolean => {
   const msg = String(err?.message || err || "").toLowerCase();
   const status = Number(err?.status || err?.code || 0);
@@ -89,6 +105,21 @@ const isKeyAuthOrQuotaError = (err: any): boolean => {
     msg.includes("api key not valid") ||
     msg.includes("permission_denied")
   );
+};
+
+const sleepMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const extractCleanApiErrorMessage = (err: any): string => {
+  let raw = String(err?.message || err || "AI Error").trim();
+  if (raw.includes('{"error":') || raw.includes("{")) {
+    try {
+      const jsonStr = raw.substring(raw.indexOf("{"));
+      const parsed = JSON.parse(jsonStr);
+      if (parsed?.error?.message) raw = String(parsed.error.message);
+      else if (typeof parsed?.error === "string") raw = parsed.error;
+    } catch {}
+  }
+  return raw;
 };
 
 const prepareConfigForModel = (model: string, baseConfig?: any, thinkingMode: "fast" | "deep" = "fast") => {
@@ -117,35 +148,61 @@ const prepareConfigForModel = (model: string, baseConfig?: any, thinkingMode: "f
   return clonedConfig;
 };
 
+const orderModelsByLoad = (candidateModels: string[]): string[] => {
+  if (candidateModels.length <= 1) return candidateModels;
+  const now = Date.now();
+  const ready: string[] = [];
+  const cooling: string[] = [];
+  for (const m of candidateModels) {
+    const until = modelOverloadCooldownMap.get(m) || 0;
+    if (until > now) cooling.push(m);
+    else ready.push(m);
+  }
+  return [...ready, ...cooling];
+};
+
 async function generateContentWithModelFallback(
   ai: GoogleGenAI,
   params: { model?: string; contents: any; config?: any; thinkingMode?: "fast" | "deep"; modelList?: string[] }
 ) {
   const requested = params.model || PRIMARY_FLASH_MODEL;
-  const candidateModels = params.modelList && params.modelList.length > 0
+  const rawModels = params.modelList && params.modelList.length > 0
     ? Array.from(new Set(params.modelList))
     : Array.from(new Set([requested, PRIMARY_FLASH_MODEL, ...FALLBACK_FLASH_MODELS]));
+  const candidateModels = orderModelsByLoad(rawModels);
 
   let lastModelError: any = null;
   for (let idx = 0; idx < candidateModels.length; idx++) {
     const currentModel = candidateModels[idx];
     const clonedConfig = prepareConfigForModel(currentModel, params.config, params.thinkingMode || "fast");
+    const maxAttemptsForModel = candidateModels.length === 1 ? 2 : 1;
 
-    try {
-      const response = await ai.models.generateContent({
-        model: currentModel,
-        contents: params.contents,
-        config: clonedConfig,
-      });
-      return Object.assign(response, { __modelUsed: currentModel });
-    } catch (err: any) {
-      lastModelError = err;
-      const canFallback = isModelUnsupportedError(err) || isModelQuotaOrPaidTierError(err);
-      if (canFallback && idx < candidateModels.length - 1) {
-        console.warn(`[CNR Model Fallback] ${currentModel} unavailable/quota-limited (${err?.status || err?.code || "err"}), falling back to ${candidateModels[idx + 1]}`);
-        continue;
+    for (let attempt = 1; attempt <= maxAttemptsForModel; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model: currentModel,
+          contents: params.contents,
+          config: clonedConfig,
+        });
+        modelOverloadCooldownMap.delete(currentModel);
+        return Object.assign(response, { __modelUsed: currentModel });
+      } catch (err: any) {
+        lastModelError = err;
+        const isTransient = isTransientOverloadError(err);
+        if (isTransient && attempt < maxAttemptsForModel) {
+          await sleepMs(350 * attempt);
+          continue;
+        }
+        if (isTransient && candidateModels.length > 1) {
+          modelOverloadCooldownMap.set(currentModel, Date.now() + 20_000);
+        }
+        const canFallback = isModelUnsupportedError(err) || isModelQuotaOrPaidTierError(err) || isTransient;
+        if (canFallback && idx < candidateModels.length - 1) {
+          console.warn(`[CNR Model Fallback] ${currentModel} unavailable (${err?.status || err?.code || "err"}), falling back to ${candidateModels[idx + 1]}`);
+          break;
+        }
+        throw err;
       }
-      throw err;
     }
   }
   throw lastModelError;
@@ -164,21 +221,29 @@ async function generateContentStreamWithModelFallback(
   for (let idx = 0; idx < candidateModels.length; idx++) {
     const currentModel = candidateModels[idx];
     const clonedConfig = prepareConfigForModel(currentModel, params.config, params.thinkingMode || "fast");
+    const maxAttemptsForModel = candidateModels.length === 1 ? 2 : 1;
 
-    try {
-      return await ai.models.generateContentStream({
-        model: currentModel,
-        contents: params.contents,
-        config: clonedConfig,
-      });
-    } catch (err: any) {
-      lastModelError = err;
-      const canFallback = isModelUnsupportedError(err) || isModelQuotaOrPaidTierError(err);
-      if (canFallback && idx < candidateModels.length - 1) {
-        console.warn(`[CNR Stream Fallback] ${currentModel} unavailable/quota-limited (${err?.status || err?.code || "err"}), falling back to ${candidateModels[idx + 1]}`);
-        continue;
+    for (let attempt = 1; attempt <= maxAttemptsForModel; attempt++) {
+      try {
+        return await ai.models.generateContentStream({
+          model: currentModel,
+          contents: params.contents,
+          config: clonedConfig,
+        });
+      } catch (err: any) {
+        lastModelError = err;
+        const isTransient = isTransientOverloadError(err);
+        if (isTransient && attempt < maxAttemptsForModel) {
+          await sleepMs(350 * attempt);
+          continue;
+        }
+        const canFallback = isModelUnsupportedError(err) || isModelQuotaOrPaidTierError(err) || isTransient;
+        if (canFallback && idx < candidateModels.length - 1) {
+          console.warn(`[CNR Stream Fallback] ${currentModel} unavailable (${err?.status || err?.code || "err"}), falling back to ${candidateModels[idx + 1]}`);
+          break;
+        }
+        throw err;
       }
-      throw err;
     }
   }
   throw lastModelError;
@@ -220,10 +285,11 @@ const collectKeysFromEnvVars = (varNames: string[]): string[] => {
   return collected;
 };
 
-// In-memory smart key health & cooldown tracking (never stores raw keys, only SHA-256 hash prefix)
+// In-memory smart key & model health/cooldown tracking (never stores raw keys, only SHA-256 hash prefix)
 const keyHealthMap = new Map<string, { cooldownUntil: number; lastStatus: string; lastError?: string; lastOkAt?: number }>();
 const groundingCooldownMap = new Map<string, number>();
 const imageGenCooldownMap = new Map<string, number>();
+const modelOverloadCooldownMap = new Map<string, number>();
 const poolRotationCursors = new Map<string, number>();
 
 const keyFingerprint = (key: string): string =>
@@ -265,11 +331,12 @@ const markKeyHealthy = (key: string) => {
 const markKeyFailure = (key: string, err: any) => {
   const msg = String(err?.message || err || "Error");
   const isQuota = isModelQuotaOrPaidTierError(err);
+  const isBusy = isTransientOverloadError(err);
   const isAuth = msg.toLowerCase().includes("api_key_invalid") || msg.toLowerCase().includes("api key not valid") || Number(err?.status || err?.code || 0) === 403;
-  const cooldownMs = isAuth ? 5 * 60_000 : isQuota ? 60_000 : 15_000;
+  const cooldownMs = isAuth ? 5 * 60_000 : isQuota ? 60_000 : isBusy ? 20_000 : 15_000;
   keyHealthMap.set(keyFingerprint(key), {
     cooldownUntil: Date.now() + cooldownMs,
-    lastStatus: isAuth ? "invalid" : isQuota ? "quota_limited" : "error",
+    lastStatus: isAuth ? "invalid" : isQuota ? "quota_limited" : isBusy ? "busy_503" : "error",
     lastError: msg.slice(0, 1200),
   });
 };
@@ -717,7 +784,7 @@ app.post("/api/chat", async (req, res) => {
   const candidateModels = resolveChatModelCandidates(model, isApexRequested);
   const modelName = candidateModels[0];
   const thinkingMode = isDeepMode || String(model || "").toLowerCase() === "cnr-pro" || isApexRequested ? "deep" : "fast";
-  const isSimpleChitchat = typeof prompt === "string" && /^(merhaba|selam|slm|nbr|naber|nasılsın|nasilsin|günaydın|iyi akşamlar|iyi geceler|teşekkürler|sağ ol|sağol|hi|hello|hey|thanks|ok|tamam|hallo|guten tag|danke)[!?. ]*$/i.test(prompt.trim());
+  const isSimpleChitchat = typeof prompt === "string" && /^(merhaba|merhabalar|selam|selamlar|slm|nbr|naber|nabersin|napıyorsun|napiyorsun|napan|nasılsın|nasilsin|nasıl gidiyor|iyiyim|sen nasılsın|günaydın|iyi akşamlar|iyi geceler|teşekkürler|teşekkür ederim|sağ ol|sağol|hi|hello|hey|what's up|whats up|how are you|sup|thanks|thank you|ok|tamam|hallo|guten tag|wie gehts|wie geht's|danke)[!?. ]*$/i.test(prompt.trim());
   const wantsGroundingPass = Boolean(isGoogleSearchMode || isDeepMode || !isSimpleChitchat);
 
   const langNames: Record<string, string> = {
@@ -882,77 +949,118 @@ All roleplay, emotional comfort, and coding explanations MUST be delivered in ${
         for (const currentKey of allCandidateKeys) {
           if (invalidKeys.has(currentKey)) continue;
           if (useSearch && isGroundingCooling(currentKey)) continue;
-          try {
-            const ai = createGenAIClient(currentKey);
-            const { contents, config } = buildPayload(useSearch);
-            const streamResp = await generateContentStreamWithModelFallback(ai, {
-              model: modelName,
-              modelList: candidateModels,
-              contents,
-              config,
-              thinkingMode
-            });
+          const ai = createGenAIClient(currentKey);
+          const { contents, config } = buildPayload(useSearch);
 
-            for await (const chunk of streamResp as any) {
-              const rawPartText = chunk?.text || chunk?.candidates?.[0]?.content?.parts?.map((p: any) => p.text || "").join("") || "";
-              const meta = chunk?.candidates?.[0]?.groundingMetadata || chunk?.groundingMetadata;
-              if (meta?.groundingChunks) {
-                for (const gc of meta.groundingChunks) {
-                  if (gc?.web?.uri && !collectedSources.some((s) => s.web?.uri === gc.web.uri)) {
-                    collectedSources.push({ web: { uri: gc.web.uri, title: gc.web.title } });
+          const modelsForRequest = orderModelsByLoad(candidateModels);
+          for (let mIdx = 0; mIdx < modelsForRequest.length; mIdx++) {
+            const targetModel = modelsForRequest[mIdx];
+            const modelConfig = prepareConfigForModel(targetModel, config, thinkingMode);
+            const maxModelTries = modelsForRequest.length === 1 ? 2 : 1;
+
+            for (let attempt = 1; attempt <= maxModelTries; attempt++) {
+              try {
+                const streamResp = await ai.models.generateContentStream({
+                  model: targetModel,
+                  contents,
+                  config: modelConfig,
+                });
+
+                for await (const chunk of streamResp as any) {
+                  const rawPartText = chunk?.text || chunk?.candidates?.[0]?.content?.parts?.map((p: any) => p.text || "").join("") || "";
+                  const meta = chunk?.candidates?.[0]?.groundingMetadata || chunk?.groundingMetadata;
+                  if (meta?.groundingChunks) {
+                    for (const gc of meta.groundingChunks) {
+                      if (gc?.web?.uri && !collectedSources.some((s) => s.web?.uri === gc.web.uri)) {
+                        collectedSources.push({ web: { uri: gc.web.uri, title: gc.web.title } });
+                      }
+                    }
+                    isGrounded = true;
+                  }
+                  if (rawPartText) {
+                    fullAccumulatedText += rawPartText;
+                    const cleanFull = sanitizeText(fullAccumulatedText);
+                    sendEvent({
+                      type: "text",
+                      text: cleanFull,
+                      sources: collectedSources,
+                      grounded: isGrounded
+                    });
                   }
                 }
-                isGrounded = true;
-              }
-              if (rawPartText) {
-                fullAccumulatedText += rawPartText;
-                const cleanFull = sanitizeText(fullAccumulatedText);
-                sendEvent({
-                  type: "text",
-                  text: cleanFull,
-                  sources: collectedSources,
-                  grounded: isGrounded
-                });
-              }
-            }
 
-            if (fullAccumulatedText.trim()) {
-              markKeyHealthy(currentKey);
-              if (useSearch) markGroundingHealthy(currentKey);
-              streamedSuccessfully = true;
-              break;
+                if (fullAccumulatedText.trim()) {
+                  modelOverloadCooldownMap.delete(targetModel);
+                  markKeyHealthy(currentKey);
+                  if (useSearch) markGroundingHealthy(currentKey);
+                  streamedSuccessfully = true;
+                  break;
+                }
+              } catch (err: any) {
+                lastStreamErr = err;
+                if (fullAccumulatedText.trim()) {
+                  modelOverloadCooldownMap.delete(targetModel);
+                  markKeyHealthy(currentKey);
+                  if (useSearch) markGroundingHealthy(currentKey);
+                  streamedSuccessfully = true;
+                  break;
+                }
+                const errLower = String(err?.message || err || "").toLowerCase();
+                const status = Number(err?.status || err?.code || 0);
+                if (status === 401 || status === 403 || errLower.includes("api_key_invalid") || errLower.includes("api key not valid")) {
+                  invalidKeys.add(currentKey);
+                  markKeyFailure(currentKey, err);
+                  break;
+                }
+                if (isTransientOverloadError(err)) {
+                  if (attempt < maxModelTries) {
+                    await sleepMs(350 * attempt);
+                    continue;
+                  }
+                  if (modelsForRequest.length > 1) {
+                    modelOverloadCooldownMap.set(targetModel, Date.now() + 20_000);
+                  }
+                  if (mIdx < modelsForRequest.length - 1) {
+                    console.warn(`[CNR Chat Stream Fallback] ${targetModel} 503/busy, switching to ${modelsForRequest[mIdx + 1]}`);
+                    break;
+                  }
+                  markKeyFailure(currentKey, err);
+                  break;
+                }
+                if ((isModelUnsupportedError(err) || isModelQuotaOrPaidTierError(err)) && mIdx < modelsForRequest.length - 1) {
+                  console.warn(`[CNR Chat Stream Fallback] ${targetModel} unavailable/quota, switching to ${modelsForRequest[mIdx + 1]}`);
+                  break;
+                }
+                if (!useSearch && isKeyAuthOrQuotaError(err)) {
+                  markKeyFailure(currentKey, err);
+                } else if (useSearch && isKeyAuthOrQuotaError(err)) {
+                  markGroundingFailure(currentKey);
+                }
+                break;
+              }
             }
-          } catch (err: any) {
-            lastStreamErr = err;
-            if (fullAccumulatedText.trim()) {
-              markKeyHealthy(currentKey);
-              if (useSearch) markGroundingHealthy(currentKey);
-              streamedSuccessfully = true;
-              break;
-            }
-            const errLower = String(err?.message || err || "").toLowerCase();
-            const status = Number(err?.status || err?.code || 0);
-            if (status === 401 || status === 403 || errLower.includes("api_key_invalid") || errLower.includes("api key not valid")) {
-              invalidKeys.add(currentKey);
-              markKeyFailure(currentKey, err);
-            } else if (!useSearch && isKeyAuthOrQuotaError(err)) {
-              markKeyFailure(currentKey, err);
-            } else if (useSearch && isKeyAuthOrQuotaError(err)) {
-              markGroundingFailure(currentKey);
-            }
+            if (streamedSuccessfully || invalidKeys.has(currentKey)) break;
           }
+          if (streamedSuccessfully) break;
         }
         if (streamedSuccessfully) break;
       }
 
       if (!streamedSuccessfully) {
-        const rawErr = String(lastStreamErr?.message || "AI Error");
+        const rawErr = extractCleanApiErrorMessage(lastStreamErr);
         const isQuota = isModelQuotaOrPaidTierError(lastStreamErr);
+        const isBusy = isTransientOverloadError(lastStreamErr);
         if (isApexRequested && isQuota) {
           sendEvent({
             type: "error",
             error: "CNR APEX özel anahtarında (CNR_APEX_API_KEY) ücretli katman aktif değil veya kotası dolu (fallback kapalı). Settings > Secrets üzerinden faturalandırması açık bir anahtar tanımlayın.",
             errorType: "APEX_QUOTA_EXCEEDED"
+          });
+        } else if (isBusy) {
+          sendEvent({
+            type: "error",
+            error: "Yapay zeka sunucularında geçici yoğunluk yaşanıyor. Lütfen birkaç saniye sonra tekrar deneyin.",
+            errorType: "SERVER_BUSY"
           });
         } else {
           sendEvent({
@@ -1064,32 +1172,37 @@ All roleplay, emotional comfort, and coding explanations MUST be delivered in ${
 
     throw lastError || new Error("All candidate keys failed.");
   } catch (error: any) {
-    let errorMsg = String(error.message || "AI Error");
-    if (errorMsg.includes('{"error":')) {
-      try {
-        const jsonStr = errorMsg.substring(errorMsg.indexOf('{'));
-        const parsed = JSON.parse(jsonStr);
-        if (parsed.error?.message) errorMsg = parsed.error.message;
-      } catch {}
-    }
+    let errorMsg = extractCleanApiErrorMessage(error);
     if (errorMsg.includes("is not valid JSON") || errorMsg.includes("Unexpected token")) {
       errorMsg = "API Servisi geçici olarak yanıt vermiyor (Geçersiz yanıt). Lütfen tekrar deneyin.";
     }
 
     const isApexQuota = isApexRequested && isModelQuotaOrPaidTierError(error);
+    const isBusy = isTransientOverloadError(error);
     const errorType = errorMsg.includes("API_KEY_INVALID") || errorMsg.includes("API key not valid")
       ? "API_KEY_INVALID"
       : isApexQuota
         ? "APEX_QUOTA_EXCEEDED"
-        : (isModelQuotaOrPaidTierError(error) ? "QUOTA_EXCEEDED" : "GENERAL_ERROR");
+        : isModelQuotaOrPaidTierError(error)
+          ? "QUOTA_EXCEEDED"
+          : isBusy
+            ? "SERVER_BUSY"
+            : "GENERAL_ERROR";
 
-    const status = errorType === "QUOTA_EXCEEDED" || errorType === "APEX_QUOTA_EXCEEDED" ? 429 : 500;
+    const status = errorType === "QUOTA_EXCEEDED" || errorType === "APEX_QUOTA_EXCEEDED"
+      ? 429
+      : errorType === "SERVER_BUSY"
+        ? 503
+        : 500;
+
     res.status(status).json({
       error: errorType === "APEX_QUOTA_EXCEEDED"
         ? "CNR APEX özel anahtarında (CNR_APEX_API_KEY) ücretli katman aktif değil veya kotası dolu (fallback kapalı). Settings > Secrets üzerinden faturalandırması açık bir anahtar tanımlayın."
         : errorType === "QUOTA_EXCEEDED"
           ? "QUOTA_EXCEEDED"
-          : errorMsg,
+          : errorType === "SERVER_BUSY"
+            ? "Yapay zeka sunucularında geçici yoğunluk yaşanıyor. Lütfen birkaç saniye sonra tekrar deneyin."
+            : errorMsg,
       errorType
     });
   }

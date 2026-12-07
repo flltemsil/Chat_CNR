@@ -44,7 +44,7 @@ interface DeviceControlModalProps {
   theme: "light" | "dark";
   language?: string;
   wakeEnabled: boolean;
-  wakePhase: "idle" | "listening" | "awaiting_command" | "executing";
+  wakePhase: "idle" | "starting" | "listening" | "awaiting_command" | "executing" | "error";
   wakeStatusText: string | null;
   onToggleWake: (next: boolean) => void;
   alwaysOnBoot: boolean;
@@ -261,11 +261,15 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
                 Hey CNR · Cihaz ve Uygulama Kontrolü
               </h2>
               <p className={`text-xs truncate tabular-nums ${isDark ? "text-zinc-400" : "text-slate-500"}`}>
-                {wakeEnabled
-                  ? wakePhase === "awaiting_command"
-                    ? "Komut bekleniyor"
-                    : "Sürekli dinleme aktif"
-                  : "Sesli dinleme kapalı"}
+                {wakePhase === "error"
+                  ? "Mikrofon hatası"
+                  : wakePhase === "starting"
+                    ? "Mikrofon açılıyor..."
+                    : wakeEnabled
+                      ? wakePhase === "awaiting_command"
+                        ? "Komut bekleniyor"
+                        : "Sürekli dinleme aktif"
+                      : "Sesli dinleme kapalı"}
                 {" · "}
                 {bridgeConnected ? `Köprü bağlı (${bridgePlatform || "Yerel"})` : `${UNIVERSAL_APP_CATALOG.length}+ uygulama hazır`}
               </p>

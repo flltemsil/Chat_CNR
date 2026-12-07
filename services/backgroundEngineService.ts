@@ -69,6 +69,7 @@ export function saveBackgroundTasks(tasks: BackgroundTaskRecord[]): void {
 class BackgroundEngineManager {
   private wakeLock: any = null;
   private keepAliveEnabled = false;
+  private micAudioPriority = false;
   private keepAliveAudioCtx: AudioContext | null = null;
   private keepAliveSource: OscillatorNode | null = null;
   private listeners = new Set<(active: boolean) => void>();
@@ -93,6 +94,31 @@ class BackgroundEngineManager {
     return !!this.wakeLock;
   }
 
+  async suspendAudioFocusForMic(): Promise<void> {
+    this.micAudioPriority = true;
+    try {
+      if (this.keepAliveAudioCtx && this.keepAliveAudioCtx.state === 'running') {
+        await this.keepAliveAudioCtx.suspend();
+      }
+      if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+        navigator.mediaSession.playbackState = 'paused';
+      }
+    } catch {}
+  }
+
+  async resumeAudioFocusAfterMic(): Promise<void> {
+    this.micAudioPriority = false;
+    if (!this.keepAliveEnabled) return;
+    try {
+      if (this.keepAliveAudioCtx && this.keepAliveAudioCtx.state === 'suspended') {
+        await this.keepAliveAudioCtx.resume();
+      }
+      if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+        navigator.mediaSession.playbackState = 'playing';
+      }
+    } catch {}
+  }
+
   async enableKeepAlive(onWakeCommand?: () => void): Promise<boolean> {
     this.keepAliveEnabled = true;
     saveBackgroundKeepAliveEnabled(true);
@@ -111,10 +137,10 @@ class BackgroundEngineManager {
       wakeGranted = false;
     }
 
-    // Silent ultra-low-gain keep-alive oscillator + MediaSession registration
-    // Keeps browser audio context and lock-screen / media-key quick wake alive while active
+    // Only activate silent WebAudio + MediaSession when mic SpeechRecognition is NOT actively capturing,
+    // otherwise Android/Chrome routes audio focus into playback and mutes SpeechRecognition.
     try {
-      if (!this.keepAliveAudioCtx && typeof window !== 'undefined') {
+      if (!this.micAudioPriority && !this.keepAliveAudioCtx && typeof window !== 'undefined') {
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioCtx) {
           const ctx = new AudioCtx();
@@ -136,7 +162,7 @@ class BackgroundEngineManager {
           album: 'CNR Sistem Servisi',
           artwork: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }],
         });
-        navigator.mediaSession.playbackState = 'playing';
+        navigator.mediaSession.playbackState = this.micAudioPriority ? 'paused' : 'playing';
         navigator.mediaSession.setActionHandler('play', () => {
           if (onWakeCommand) onWakeCommand();
         });

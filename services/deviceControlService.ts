@@ -273,19 +273,24 @@ export function speakImmediate(text: string, language = "tr"): Promise<void> {
 
 // Comprehensive Turkish + English phonetic transcriptions of "Hey CNR"
 const WAKE_WORD_REGEX =
-  /(?:^|\s)(?:(?:hey|ey|he|selam|merhaba|alo)\s+)?(?:c\.?\s*n\.?\s*r\.?|cnr|ce\s*ne\s*re|cenere|cener|ce\s*ner|caner|cenar|çınar|cinar|çinar|siner|senar|sener|şener|si\s*en\s*ar|ci\s*en\s*ar|ce\s*en\s*ar)(?:['’]?(?:ye|ya|e|a|yi|yı|i|ı))?(?=$|[\s,.:;!?-])/i;
+  /(?:^|\s)(?:(?:hey|ey|he|e|selam|merhaba|alo)\s+)?(?:c[\s.-]*n[\s.-]*r|cnr|ce\s*ne\s*re|se\s*ne\s*re|cenere|cener|ce\s*ner|caner|cenar|çınar|cinar|çinar|ciner|ciener|siener|siner|senar|sener|şener|şinar|çener|ceneri|si\s*en\s*ar|ci\s*en\s*ar|ce\s*en\s*ar|ce\s*en\s*er|si\s*en\s*er)(?:['’]?(?:ye|ya|e|a|yi|yı|i|ı))?(?=$|[\s,.:;!?-])/i;
+
+const PREFIXED_ONLY_WAKE_REGEX =
+  /(?:^|\s)(?:hey|ey|he|e|selam|merhaba|alo|ok|tamam)\s+(?:c[\s.-]*n[\s.-]*r|cnn|cnn'e|cnr'a|cnr'ı|s[\s.-]*n[\s.-]*r|snr|senior|sinyor|siena|sena|sinan|sinir|tiner|sezar|ceren|cenk|cemer|cihan)(?=$|[\s,.:;!?-])/i;
 
 export function detectHeyCnrTrigger(transcript: string): { triggered: boolean; command: string } {
-  const trimmed = (transcript || "").trim();
+  const trimmed = (transcript || "")
+    .replace(/([a-zA-ZçğıöşüÇĞİÖŞÜ])['’](?=\s|$)/g, "$1")
+    .trim();
   if (!trimmed) return { triggered: false, command: "" };
 
-  const match = WAKE_WORD_REGEX.exec(trimmed);
+  const match = WAKE_WORD_REGEX.exec(trimmed) || PREFIXED_ONLY_WAKE_REGEX.exec(trimmed);
   if (!match) {
     return { triggered: false, command: "" };
   }
 
   const matchedText = match[0].trim().toLowerCase();
-  const hasExplicitPrefix = /^(?:hey|ey|he|selam|merhaba|alo)\b/.test(matchedText);
+  const hasExplicitPrefix = /^(?:hey|ey|he|e|selam|merhaba|alo|ok|tamam)\b/.test(matchedText);
   const startsAtBeginning = match.index <= 1;
 
   // Avoid accidentally triggering mid-sentence unless preceded by a wake word ("hey cnr" etc.)

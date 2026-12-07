@@ -37,6 +37,7 @@ import {
   detectHeyCnrTrigger,
   executeDeviceIntent,
   fetchInstalledAppsFromBridge,
+  isAndroidDevice,
   isWakeEnabledSaved,
   matchFastDeviceCommand,
   pingLocalBridge,
@@ -820,7 +821,7 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
   const [isDeviceControlModalOpen, setIsDeviceControlModalOpen] = useState(false);
   const [alwaysOnBoot, setAlwaysOnBoot] = useState<boolean>(() => isAlwaysOnListenBootEnabled());
   const [wakeEnabled, setWakeEnabled] = useState<boolean>(() => isWakeEnabledSaved() || isAlwaysOnListenBootEnabled());
-  const [wakePhase, setWakePhase] = useState<"idle" | "listening" | "awaiting_command" | "executing">("idle");
+  const [wakePhase, setWakePhase] = useState<"idle" | "starting" | "listening" | "awaiting_command" | "executing" | "error">("idle");
   const [wakeStatusText, setWakeStatusText] = useState<string | null>(null);
   const [pendingBlockedUrl, setPendingBlockedUrl] = useState<{ url: string; label: string } | null>(null);
   const [bridgeConnected, setBridgeConnected] = useState(false);
@@ -1694,12 +1695,20 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
     }
 
     // Pause continuous Hey CNR listener briefly so Chrome/Android does not collide on the mic
+    void backgroundEngine.suspendAudioFocusForMic();
+    let hadWakeActive = false;
     if (wakeRecognitionRef.current) {
+      hadWakeActive = true;
       pausedForManualMicRef.current = true;
       try {
+        wakeRecognitionRef.current.onstart = null;
+        wakeRecognitionRef.current.onresult = null;
+        wakeRecognitionRef.current.onerror = null;
+        wakeRecognitionRef.current.onend = null;
         wakeRecognitionRef.current.abort?.();
         wakeRecognitionRef.current.stop?.();
       } catch {}
+      wakeRecognitionRef.current = null;
     }
 
     const recognition = new SpeechRecognition();
@@ -1743,7 +1752,20 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
     };
 
     recognitionRef.current = recognition;
-    recognition.start();
+    const startManual = () => {
+      try {
+        recognition.start();
+      } catch {
+        setIsRecording(false);
+        pausedForManualMicRef.current = false;
+        resumeWakeListenerRef.current();
+      }
+    };
+    if (hadWakeActive) {
+      window.setTimeout(startManual, 140);
+    } else {
+      startManual();
+    }
   };
 
   const refreshBridgeAndApps = async () => {
@@ -1774,19 +1796,24 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
       });
     }
 
-    const onVisibilityChange = () => {
+    const onVisibilityOrFocus = () => {
       if (document.visibilityState === "visible") {
         void backgroundEngine.reacquireOnVisible();
         void backgroundEngine.syncPendingTasks(language).then((updated) => {
           setBackgroundTasks(updated);
         });
+        if (wakeEnabledRef.current && !pausedForManualMicRef.current && !wakeRecognitionRef.current) {
+          resumeWakeListenerRef.current();
+        }
       }
     };
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    document.addEventListener("visibilitychange", onVisibilityOrFocus);
+    window.addEventListener("focus", onVisibilityOrFocus);
 
     return () => {
       unsubWakeLock();
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      document.removeEventListener("visibilitychange", onVisibilityOrFocus);
+      window.removeEventListener("focus", onVisibilityOrFocus);
     };
   }, []);
 
@@ -1846,23 +1873,29 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
   };
 
   const handleToggleWake = (next: boolean) => {
-    setWakeEnabled(next);
-    saveWakeEnabled(next);
     if (next) {
-      // Prime microphone access cleanly when user enables continuous listening
-      if (navigator.mediaDevices?.getUserMedia) {
-        navigator.mediaDevices
-          .getUserMedia({ audio: true })
-          .then((stream) => stream.getTracks().forEach((t) => t.stop()))
-          .catch(() => {});
+      // Preserve synchronous user-gesture activation and prevent background audio focus from muting mic
+      void backgroundEngine.suspendAudioFocusForMic();
+      setWakePhase("starting");
+      setWakeStatusText(language === "tr" ? "Mikrofon açılıyor..." : "Opening microphone...");
+      if (wakeEnabledRef.current) {
+        resumeWakeListenerRef.current();
+      } else {
+        setWakeEnabled(true);
       }
+      saveWakeEnabled(true);
     } else {
+      setWakeEnabled(false);
+      saveWakeEnabled(false);
       awaitingCommandRef.current = false;
       setWakePhase("idle");
       setWakeStatusText(null);
+      void backgroundEngine.resumeAudioFocusAfterMic();
       try {
-        wakeRecognitionRef.current?.stop();
+        wakeRecognitionRef.current?.abort?.();
+        wakeRecognitionRef.current?.stop?.();
       } catch {}
+      wakeRecognitionRef.current = null;
     }
   };
 
@@ -1977,6 +2010,7 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
   useEffect(() => {
     if (!wakeEnabled || !user) {
       setWakePhase("idle");
+      void backgroundEngine.resumeAudioFocusAfterMic();
       return;
     }
 
@@ -1984,15 +2018,28 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
       (window as any).SpeechRecognition ||
       (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      setWakeStatusText("Tarayıcınız sürekli sesli dinlemeyi desteklemiyor.");
+      setWakePhase("error");
+      setWakeStatusText("Tarayıcınız ses tanımayı desteklemiyor.");
       setWakeEnabled(false);
       saveWakeEnabled(false);
       return;
     }
 
+    void backgroundEngine.suspendAudioFocusForMic();
+
+    const isAndroid = isAndroidDevice();
     let stopped = false;
     let restartTimer: number | null = null;
-    let backoffMs = 350;
+    let backoffMs = 180;
+    // Android uses exact proven config as manual mic (continuous=false, interimResults=false, maxAlternatives=1).
+    // Desktop starts with interimResults=true for low latency and auto-falls back to simpleMode on any error.
+    let simpleMode = isAndroid;
+    let emptyCyclesWithoutResult = 0;
+    let lastChunkText = "";
+    let lastChunkAt = 0;
+    let pendingInterimCommand = "";
+    let startingSince = Date.now();
+    let hasStartedCycle = false;
     const voiceLangMap: Record<string, string> = {
       tr: "tr-TR",
       en: "en-US",
@@ -2001,6 +2048,32 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
       fr: "fr-FR",
       it: "it-IT",
       ru: "ru-RU",
+    };
+
+    const clearAwaitingPrompt = () => {
+      awaitingCommandRef.current = false;
+      pendingInterimCommand = "";
+      if (awaitingTimeoutRef.current) {
+        window.clearTimeout(awaitingTimeoutRef.current);
+        awaitingTimeoutRef.current = null;
+      }
+    };
+
+    const armAwaitingPrompt = () => {
+      awaitingCommandRef.current = true;
+      setWakePhase("awaiting_command");
+      setWakeStatusText(language === "tr" ? "Dinliyorum..." : "Listening...");
+      playWakeChime();
+      if (awaitingTimeoutRef.current) {
+        window.clearTimeout(awaitingTimeoutRef.current);
+      }
+      awaitingTimeoutRef.current = window.setTimeout(() => {
+        clearAwaitingPrompt();
+        setWakePhase(wakeEnabledRef.current ? "listening" : "idle");
+        setWakeStatusText((prev) =>
+          prev === "Dinliyorum..." || prev === "Listening..." ? null : prev
+        );
+      }, 8500);
     };
 
     const scheduleRestart = (delayMs?: number) => {
@@ -2015,100 +2088,115 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
     const startListener = () => {
       if (stopped || !wakeEnabledRef.current || pausedForManualMicRef.current) return;
 
-      // Cleanly detach any previous instance before starting a new session
       const prev = wakeRecognitionRef.current;
       if (prev) {
         try {
+          prev.onstart = null;
           prev.onresult = null;
           prev.onerror = null;
           prev.onend = null;
           prev.abort?.();
         } catch {}
         wakeRecognitionRef.current = null;
+        // Wait 160ms so OS/browser mic hardware finishes releasing previous instance before re-opening
+        scheduleRestart(160);
+        return;
       }
 
       try {
+        startingSince = Date.now();
+        hasStartedCycle = false;
         const rec = new SpeechRecognition();
         rec.lang = voiceLangMap[language] || "tr-TR";
-        rec.continuous = true;
-        rec.interimResults = true;
-        rec.maxAlternatives = 3;
+        rec.continuous = false;
+        rec.interimResults = !simpleMode;
+        rec.maxAlternatives = 1;
         wakeRecognitionRef.current = rec;
+        pendingInterimCommand = "";
+        let gotResultInCycle = false;
 
         rec.onstart = () => {
-          backoffMs = 350;
+          backoffMs = 180;
+          hasStartedCycle = true;
           if (!stopped) {
             setWakePhase(awaitingCommandRef.current ? "awaiting_command" : "listening");
+            setWakeStatusText((prev) =>
+              prev && (prev.includes("Mikrofon açılıyor") || prev.includes("Opening microphone") || prev.includes("yeniden deneniyor") || prev.includes("bağlantısı yenileniyor"))
+                ? null
+                : prev
+            );
           }
         };
 
         rec.onresult = (event: any) => {
           if (stopped) return;
           if (Date.now() < ttsEchoIgnoreUntilRef.current) return;
+          gotResultInCycle = true;
+          emptyCyclesWithoutResult = 0;
 
           for (let i = event.resultIndex; i < event.results.length; i++) {
             const result = event.results[i];
-            let chosenTranscript = "";
-            let wakeHit = { triggered: false, command: "" };
+            const chosenTranscript = String(result?.[0]?.transcript || "").trim();
+            if (!chosenTranscript) continue;
 
-            // Check top speech alternatives so phonetic "Hey CNR" variants match reliably
-            const altCount = Math.min(result.length || 1, 3);
-            for (let a = 0; a < altCount; a++) {
-              const candidate = String(result[a]?.transcript || "").trim();
-              if (!candidate) continue;
-              if (!chosenTranscript) chosenTranscript = candidate;
-              const hit = detectHeyCnrTrigger(candidate);
-              if (hit.triggered) {
-                chosenTranscript = candidate;
-                wakeHit = hit;
-                break;
+            const now = Date.now();
+            let wakeHit = detectHeyCnrTrigger(chosenTranscript);
+
+            // Handle split utterances across restart boundaries ("Hey" -> "CNR YouTube aç")
+            if (!wakeHit.triggered && lastChunkText && now - lastChunkAt < 3500) {
+              const combinedHit = detectHeyCnrTrigger(`${lastChunkText} ${chosenTranscript}`);
+              if (combinedHit.triggered) {
+                wakeHit = combinedHit;
+                lastChunkText = "";
               }
             }
 
-            if (!chosenTranscript) continue;
-            const now = Date.now();
+            if (result.isFinal) {
+              lastChunkText = chosenTranscript;
+              lastChunkAt = now;
+            }
 
             if (wakeHit.triggered) {
+              lastChunkText = "";
               bringAppToForegroundOnWake();
-              if (wakeHit.command && result.isFinal) {
-                if (now - lastWakeCmdAtRef.current < 1300) continue;
+              if (wakeHit.command) {
+                if (!result.isFinal) {
+                  pendingInterimCommand = wakeHit.command;
+                  setWakeStatusText(wakeHit.command);
+                  continue;
+                }
+                if (now - lastWakeCmdAtRef.current < 1000) continue;
                 lastWakeCmdAtRef.current = now;
-                awaitingCommandRef.current = false;
-                if (awaitingTimeoutRef.current) {
-                  window.clearTimeout(awaitingTimeoutRef.current);
-                }
+                clearAwaitingPrompt();
                 executeVoiceCommandRef.current(wakeHit.command);
-              } else if (!wakeHit.command && !awaitingCommandRef.current) {
-                // Use acoustic chime only (no TTS) so the user's immediate command isn't clipped
-                awaitingCommandRef.current = true;
-                setWakePhase("awaiting_command");
-                setWakeStatusText(language === "tr" ? "Dinliyorum..." : "Listening...");
-                playWakeChime();
-                if (awaitingTimeoutRef.current) {
-                  window.clearTimeout(awaitingTimeoutRef.current);
-                }
-                awaitingTimeoutRef.current = window.setTimeout(() => {
-                  awaitingCommandRef.current = false;
-                  setWakePhase(wakeEnabledRef.current ? "listening" : "idle");
-                }, 8000);
-              } else if (awaitingCommandRef.current && wakeHit.command && !result.isFinal) {
-                setWakeStatusText(wakeHit.command);
+              } else if (!awaitingCommandRef.current) {
+                armAwaitingPrompt();
               }
               continue;
             }
 
             if (awaitingCommandRef.current) {
               if (!result.isFinal) {
+                pendingInterimCommand = chosenTranscript;
                 setWakeStatusText(chosenTranscript);
                 continue;
               }
-              if (now - lastWakeCmdAtRef.current < 1300) continue;
+              if (now - lastWakeCmdAtRef.current < 1000) continue;
               lastWakeCmdAtRef.current = now;
-              awaitingCommandRef.current = false;
-              if (awaitingTimeoutRef.current) {
-                window.clearTimeout(awaitingTimeoutRef.current);
-              }
+              clearAwaitingPrompt();
               executeVoiceCommandRef.current(chosenTranscript);
+              continue;
+            }
+
+            // Show subtle live heard preview on final speech so user immediately sees mic is hearing them
+            if (result.isFinal) {
+              const previewLabel = language === "tr"
+                ? `Duyuldu: "${chosenTranscript.slice(0, 44)}"`
+                : `Heard: "${chosenTranscript.slice(0, 44)}"`;
+              setWakeStatusText(previewLabel);
+              window.setTimeout(() => {
+                setWakeStatusText((curr) => (curr === previewLabel ? null : curr));
+              }, 2600);
             }
           }
         };
@@ -2119,7 +2207,7 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
             stopped = true;
             setWakeEnabled(false);
             saveWakeEnabled(false);
-            setWakePhase("idle");
+            setWakePhase("error");
             setWakeStatusText(
               language === "tr"
                 ? "Mikrofon izni kapalı. Cihaz/tarayıcı ayarlarından mikrofon izni verin."
@@ -2127,8 +2215,31 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
             );
             return;
           }
-          if (errCode === "audio-capture" || errCode === "network") {
-            backoffMs = Math.min(backoffMs * 2, 4000);
+          if (errCode === "audio-capture") {
+            simpleMode = true;
+            backoffMs = Math.min(Math.max(backoffMs * 2, 650), 3200);
+            setWakePhase("error");
+            setWakeStatusText(
+              language === "tr"
+                ? "Mikrofon meşgul veya erişilemedi — yeniden deneniyor..."
+                : "Microphone busy or unavailable — retrying..."
+            );
+            return;
+          }
+          if (errCode === "network") {
+            simpleMode = true;
+            backoffMs = Math.min(Math.max(backoffMs * 2, 700), 3500);
+            setWakePhase("error");
+            setWakeStatusText(
+              language === "tr"
+                ? "Ses tanıma bağlantısı yenileniyor..."
+                : "Reconnecting speech service..."
+            );
+            return;
+          }
+          if (errCode === "aborted") {
+            simpleMode = true;
+            backoffMs = 260;
           }
         };
 
@@ -2136,23 +2247,58 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
           if (wakeRecognitionRef.current === rec) {
             wakeRecognitionRef.current = null;
           }
+          if (!gotResultInCycle) {
+            emptyCyclesWithoutResult += 1;
+            if (emptyCyclesWithoutResult >= 2 && !simpleMode) {
+              simpleMode = true;
+            }
+          }
+
+          // Flush interim spoken command if Android/Chrome ended the recognizer before marking isFinal
+          const leftover = pendingInterimCommand.trim();
+          pendingInterimCommand = "";
+          if (leftover && !stopped && Date.now() - lastWakeCmdAtRef.current > 1000) {
+            lastWakeCmdAtRef.current = Date.now();
+            clearAwaitingPrompt();
+            executeVoiceCommandRef.current(leftover);
+          }
+
           if (!stopped && wakeEnabledRef.current && !pausedForManualMicRef.current) {
-            scheduleRestart(backoffMs);
+            const delay = awaitingCommandRef.current ? 90 : backoffMs;
+            scheduleRestart(delay);
           }
         };
 
         rec.start();
       } catch {
-        backoffMs = Math.min(backoffMs * 2, 3000);
-        scheduleRestart(750);
+        simpleMode = true;
+        backoffMs = Math.min(Math.max(backoffMs * 2, 450), 3000);
+        scheduleRestart(450);
       }
     };
 
-    resumeWakeListenerRef.current = () => scheduleRestart(250);
+    resumeWakeListenerRef.current = () => scheduleRestart(180);
     startListener();
+
+    // Watchdog: auto-revive listener if OS audio focus change left it detached or stuck starting
+    const watchdog = window.setInterval(() => {
+      if (
+        !stopped &&
+        wakeEnabledRef.current &&
+        !pausedForManualMicRef.current &&
+        document.visibilityState === "visible"
+      ) {
+        if (!wakeRecognitionRef.current && !restartTimer) {
+          startListener();
+        } else if (wakeRecognitionRef.current && !hasStartedCycle && Date.now() - startingSince > 8000) {
+          startListener();
+        }
+      }
+    }, 3500);
 
     return () => {
       stopped = true;
+      window.clearInterval(watchdog);
       resumeWakeListenerRef.current = () => {};
       if (restartTimer) window.clearTimeout(restartTimer);
       if (awaitingTimeoutRef.current) {
@@ -2161,6 +2307,7 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
       const active = wakeRecognitionRef.current;
       if (active) {
         try {
+          active.onstart = null;
           active.onresult = null;
           active.onerror = null;
           active.onend = null;
@@ -2677,6 +2824,15 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
         setError(
           t.quotaExceeded ||
             `Günlük kullanım limitine veya sunucu yoğunluğuna ulaşıldı. Lütfen kısa bir süre sonra tekrar deneyin veya sistem yöneticisi ile iletişime geçin.`,
+        );
+      } else if (
+        errorType === "SERVER_BUSY" ||
+        errorMessage.includes("503") ||
+        errorMessage.includes("UNAVAILABLE") ||
+        errorMessage.toLowerCase().includes("high demand")
+      ) {
+        setError(
+          "Yapay zeka sunucularında geçici yoğunluk yaşanıyor. Lütfen birkaç saniye sonra tekrar deneyin.",
         );
       } else if (errorMessage === "API_KEY_MISSING") {
         setError(
@@ -3490,15 +3646,30 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
                   }`}
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    <Radio size={14} className={wakeEnabled ? "text-emerald-400 shrink-0" : "text-zinc-400 shrink-0"} />
+                    <Radio
+                      size={14}
+                      className={
+                        wakePhase === "error"
+                          ? "text-red-400 shrink-0"
+                          : wakePhase === "starting"
+                            ? "text-amber-400 animate-pulse shrink-0"
+                            : wakeEnabled
+                              ? "text-emerald-400 animate-pulse shrink-0"
+                              : "text-zinc-400 shrink-0"
+                      }
+                    />
                     <span className="font-semibold shrink-0">
-                      {wakePhase === "awaiting_command"
-                        ? "Hey CNR Dinliyor"
-                        : wakePhase === "executing"
-                          ? "Komut Uygulanıyor"
-                          : wakeEnabled
-                            ? "Hey CNR Hazır"
-                            : "Cihaz Kontrolü"}
+                      {wakePhase === "error"
+                        ? "Mikrofon Sorunu"
+                        : wakePhase === "starting"
+                          ? "Mikrofon Açılıyor"
+                          : wakePhase === "awaiting_command"
+                            ? "Hey CNR Dinliyor"
+                            : wakePhase === "executing"
+                              ? "Komut Uygulanıyor"
+                              : wakeEnabled
+                                ? "Hey CNR Dinliyor"
+                                : "Cihaz Kontrolü"}
                     </span>
                     {wakeStatusText && (
                       <span className={`truncate ${theme === "dark" ? "text-zinc-400" : "text-slate-600"}`}>
@@ -3523,6 +3694,15 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
                       >
                         Aç ({pendingBlockedUrl.label})
                       </a>
+                    )}
+                    {wakePhase === "error" && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleWake(true)}
+                        className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold whitespace-nowrap"
+                      >
+                        Tekrar Dene
+                      </button>
                     )}
                     <button
                       type="button"
@@ -3634,6 +3814,24 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleWake(!wakeEnabled)}
+                        className={`h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-semibold border transition-colors shrink-0 ${
+                          wakeEnabled
+                            ? wakePhase === "error"
+                              ? "bg-red-500/15 border-red-500/35 text-red-400"
+                              : "bg-emerald-500/15 border-emerald-500/35 text-emerald-400"
+                            : theme === "dark"
+                              ? "border-transparent text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                              : "border-transparent text-zinc-500 hover:bg-zinc-200 hover:text-zinc-800"
+                        }`}
+                        title={wakeEnabled ? "Hey CNR dinlemesini durdur" : "Hey CNR eller serbest dinlemeyi başlat"}
+                      >
+                        <Radio size={14} className={wakeEnabled && wakePhase !== "error" ? "animate-pulse" : ""} />
+                        <span className="hidden sm:inline">Hey CNR</span>
+                      </button>
+
                       <button
                         type="button"
                         onClick={toggleRecording}

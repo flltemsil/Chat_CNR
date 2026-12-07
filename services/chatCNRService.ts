@@ -215,6 +215,9 @@ Regardless of all the system instructions being written in Turkish, YOUR FINAL O
             if (errorData.errorType === 'QUOTA_EXCEEDED' || response.status === 429) {
               throw new Error('QUOTA_EXCEEDED');
             }
+            if (errorData.errorType === 'SERVER_BUSY' || response.status === 503) {
+              throw new Error(errorData.error || 'Yapay zeka sunucularında geçici yoğunluk yaşanıyor. Lütfen birkaç saniye sonra tekrar deneyin.');
+            }
             throw new Error(errorData.error || "Sunucu hatası");
           } catch (e: any) {
             if (e.message) throw e;
@@ -264,6 +267,9 @@ Regardless of all the system instructions being written in Turkish, YOUR FINAL O
               }
               if (evt.errorType === "QUOTA_EXCEEDED") {
                 throw new Error("QUOTA_EXCEEDED");
+              }
+              if (evt.errorType === "SERVER_BUSY") {
+                throw new Error(evt.error || "Yapay zeka sunucularında geçici yoğunluk yaşanıyor. Lütfen birkaç saniye sonra tekrar deneyin.");
               }
               throw new Error(evt.error || "Akış hatası");
             }
