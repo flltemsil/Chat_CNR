@@ -20,21 +20,15 @@ export interface DiscoveredAppEntry {
   launchType?: string;
 }
 
-export type AppPermissionStatus = "always_allow" | "denied";
-
-export interface AppPermissionRule {
-  key: string;
+export interface UniversalAppEntry {
+  id: string;
   label: string;
-  status: AppPermissionStatus;
-  updatedAt: number;
-}
-
-export interface PendingPermissionPrompt {
-  key: string;
-  appLabel: string;
-  actionLabel: string;
-  intent: DeviceIntentResult;
-  rawCommand: string;
+  aliases: string[];
+  webUrl?: string;
+  androidPackage?: string;
+  androidActionIntent?: string;
+  desktopBridgePreferred?: boolean;
+  category: "media" | "social" | "productivity" | "shopping" | "system";
 }
 
 export interface DeviceIntentResult {
@@ -42,6 +36,8 @@ export interface DeviceIntentResult {
   url?: string;
   appName?: string;
   appId?: string;
+  androidPackage?: string;
+  androidIntentUri?: string;
   query?: string;
   timerSeconds?: number;
   mediaCommand?: string;
@@ -58,8 +54,6 @@ export interface DeviceExecutionOutcome {
   usedBridge: boolean;
   popupBlocked?: boolean;
   pendingUrl?: string;
-  needsPermission?: boolean;
-  permissionPrompt?: PendingPermissionPrompt;
   message: string;
   workspaceCommand?: string;
   timerSeconds?: number;
@@ -70,7 +64,69 @@ export interface DeviceExecutionOutcome {
 export const BRIDGE_URL = "http://127.0.0.1:47291";
 const BRIDGE_TOKEN_STORAGE_KEY = "cnr_device_bridge_token";
 const WAKE_ENABLED_STORAGE_KEY = "cnr_hey_cnr_wake_enabled";
-const APP_PERMISSIONS_STORAGE_KEY = "cnr_app_permissions_v1";
+
+export const UNIVERSAL_APP_CATALOG: UniversalAppEntry[] = [
+  // Media & Entertainment
+  { id: "youtube", label: "YouTube", aliases: ["youtube", "yutub", "yu tub"], webUrl: "https://www.youtube.com", androidPackage: "com.google.android.youtube", category: "media" },
+  { id: "ytmusic", label: "YouTube Music", aliases: ["youtube music", "yt music", "youtube müzik"], webUrl: "https://music.youtube.com", androidPackage: "com.google.android.apps.youtube.music", category: "media" },
+  { id: "spotify", label: "Spotify", aliases: ["spotify", "spotifay"], webUrl: "https://open.spotify.com", androidPackage: "com.spotify.music", desktopBridgePreferred: true, category: "media" },
+  { id: "netflix", label: "Netflix", aliases: ["netflix", "netfliks"], webUrl: "https://www.netflix.com", androidPackage: "com.netflix.mediaclient", category: "media" },
+  { id: "twitch", label: "Twitch", aliases: ["twitch", "tiviç", "tvic"], webUrl: "https://www.twitch.tv", androidPackage: "tv.twitch.android.app", category: "media" },
+  { id: "disney", label: "Disney+", aliases: ["disney", "disney plus", "disney+"], webUrl: "https://www.disneyplus.com", androidPackage: "com.disney.disneyplus", category: "media" },
+  { id: "primevideo", label: "Prime Video", aliases: ["prime video", "amazon prime"], webUrl: "https://www.primevideo.com", androidPackage: "com.amazon.avod.thirdpartyclient", category: "media" },
+  { id: "soundcloud", label: "SoundCloud", aliases: ["soundcloud"], webUrl: "https://soundcloud.com", androidPackage: "com.soundcloud.android", category: "media" },
+  { id: "shazam", label: "Shazam", aliases: ["shazam", "şazam"], webUrl: "https://www.shazam.com", androidPackage: "com.shazam.android", category: "media" },
+
+  // Social & Messaging
+  { id: "whatsapp", label: "WhatsApp", aliases: ["whatsapp", "vatsap", "watsap", "wp"], webUrl: "https://web.whatsapp.com", androidPackage: "com.whatsapp", category: "social" },
+  { id: "instagram", label: "Instagram", aliases: ["instagram", "insta", "instigram"], webUrl: "https://www.instagram.com", androidPackage: "com.instagram.android", category: "social" },
+  { id: "tiktok", label: "TikTok", aliases: ["tiktok", "tik tok"], webUrl: "https://www.tiktok.com", androidPackage: "com.zhiliaoapp.musically", category: "social" },
+  { id: "telegram", label: "Telegram", aliases: ["telegram", "telgram"], webUrl: "https://web.telegram.org", androidPackage: "org.telegram.messenger", category: "social" },
+  { id: "discord", label: "Discord", aliases: ["discord", "diskord"], webUrl: "https://discord.com/app", androidPackage: "com.discord", desktopBridgePreferred: true, category: "social" },
+  { id: "x", label: "X (Twitter)", aliases: ["twitter", "x", "iks"], webUrl: "https://x.com", androidPackage: "com.twitter.android", category: "social" },
+  { id: "facebook", label: "Facebook", aliases: ["facebook", "feysbuk"], webUrl: "https://www.facebook.com", androidPackage: "com.facebook.katana", category: "social" },
+  { id: "snapchat", label: "Snapchat", aliases: ["snapchat", "snepçet", "snap"], webUrl: "https://web.snapchat.com", androidPackage: "com.snapchat.android", category: "social" },
+  { id: "reddit", label: "Reddit", aliases: ["reddit", "redit"], webUrl: "https://www.reddit.com", androidPackage: "com.reddit.frontpage", category: "social" },
+  { id: "linkedin", label: "LinkedIn", aliases: ["linkedin", "linked in"], webUrl: "https://www.linkedin.com", androidPackage: "com.linkedin.android", category: "social" },
+  { id: "pinterest", label: "Pinterest", aliases: ["pinterest"], webUrl: "https://www.pinterest.com", androidPackage: "com.pinterest", category: "social" },
+
+  // Google & Productivity
+  { id: "maps", label: "Google Haritalar", aliases: ["haritalar", "harita", "google maps", "maps"], webUrl: "https://www.google.com/maps", androidPackage: "com.google.android.apps.maps", category: "productivity" },
+  { id: "gmail", label: "Gmail", aliases: ["gmail", "e-posta", "eposta", "mail"], webUrl: "https://mail.google.com", androidPackage: "com.google.android.gm", category: "productivity" },
+  { id: "chrome", label: "Chrome", aliases: ["chrome", "krom", "tarayıcı"], webUrl: "https://www.google.com", androidPackage: "com.android.chrome", category: "productivity" },
+  { id: "drive", label: "Google Drive", aliases: ["drive", "google drive"], webUrl: "https://drive.google.com", androidPackage: "com.google.android.apps.docs", category: "productivity" },
+  { id: "translate", label: "Google Çeviri", aliases: ["çeviri", "translate", "google çeviri"], webUrl: "https://translate.google.com", androidPackage: "com.google.android.apps.translate", category: "productivity" },
+  { id: "calendar", label: "Takvim", aliases: ["takvim", "calendar"], webUrl: "https://calendar.google.com", androidPackage: "com.google.android.calendar", category: "productivity" },
+  { id: "meet", label: "Google Meet", aliases: ["meet", "google meet"], webUrl: "https://meet.google.com", androidPackage: "com.google.android.apps.meetings", category: "productivity" },
+  { id: "zoom", label: "Zoom", aliases: ["zoom"], webUrl: "https://zoom.us/join", androidPackage: "us.zoom.videomeetings", category: "productivity" },
+  { id: "github", label: "GitHub", aliases: ["github", "git hub"], webUrl: "https://github.com", androidPackage: "com.github.android", category: "productivity" },
+  { id: "notion", label: "Notion", aliases: ["notion", "noşın"], webUrl: "https://www.notion.so", androidPackage: "notion.id", category: "productivity" },
+  { id: "canva", label: "Canva", aliases: ["canva", "kanva"], webUrl: "https://www.canva.com", androidPackage: "com.canva.editor", category: "productivity" },
+  { id: "capcut", label: "CapCut", aliases: ["capcut", "kapkat"], webUrl: "https://www.capcut.com", androidPackage: "com.lemon.lvoverseas", category: "productivity" },
+  { id: "steam", label: "Steam", aliases: ["steam", "stim"], webUrl: "https://store.steampowered.com", androidPackage: "com.valvesoftware.android.steam.community", desktopBridgePreferred: true, category: "productivity" },
+
+  // Shopping & Daily Turkish Apps
+  { id: "trendyol", label: "Trendyol", aliases: ["trendyol", "trend yol"], webUrl: "https://www.trendyol.com", androidPackage: "trendyol.com", category: "shopping" },
+  { id: "hepsiburada", label: "Hepsiburada", aliases: ["hepsiburada", "hepsi burada"], webUrl: "https://www.hepsiburada.com", androidPackage: "com.pozitron.hepsiburada", category: "shopping" },
+  { id: "amazon", label: "Amazon", aliases: ["amazon"], webUrl: "https://www.amazon.com.tr", androidPackage: "com.amazon.mShop.android.shopping", category: "shopping" },
+  { id: "sahibinden", label: "Sahibinden", aliases: ["sahibinden"], webUrl: "https://www.sahibinden.com", androidPackage: "com.sahibinden", category: "shopping" },
+  { id: "getir", label: "Getir", aliases: ["getir"], webUrl: "https://getir.com", androidPackage: "com.getir", category: "shopping" },
+  { id: "yemeksepeti", label: "Yemeksepeti", aliases: ["yemeksepeti", "yemek sepeti"], webUrl: "https://www.yemeksepeti.com", androidPackage: "com.inovel.app.yemeksepeti", category: "shopping" },
+  { id: "edevlet", label: "e-Devlet", aliases: ["e-devlet", "edevlet", "e devlet"], webUrl: "https://www.turkiye.gov.tr", androidPackage: "tr.gov.turkiye.edevlet.kapisi", category: "shopping" },
+  { id: "playstore", label: "Play Store", aliases: ["play store", "google play", "mağaza"], webUrl: "https://play.google.com/store", androidPackage: "com.android.vending", category: "shopping" },
+
+  // System & Utilities
+  { id: "calculator", label: "Hesap Makinesi", aliases: ["hesap makinesi", "calculator", "hesap"], androidPackage: "com.google.android.calculator", desktopBridgePreferred: true, category: "system" },
+  { id: "notepad", label: "Notlar / Not Defteri", aliases: ["not defteri", "notepad", "notlar", "keep"], webUrl: "https://keep.google.com", androidPackage: "com.google.android.keep", desktopBridgePreferred: true, category: "system" },
+  { id: "terminal", label: "Terminal", aliases: ["terminal", "komut satırı", "cmd"], desktopBridgePreferred: true, category: "system" },
+  { id: "settings", label: "Cihaz Ayarları", aliases: ["ayarlar", "sistem ayarları", "settings"], androidActionIntent: "intent:#Intent;action=android.settings.SETTINGS;end", desktopBridgePreferred: true, category: "system" },
+  { id: "camera", label: "Kamera", aliases: ["kamera", "camera", "fotoğraf çek"], androidActionIntent: "intent:#Intent;action=android.media.action.IMAGE_CAPTURE;end", category: "system" },
+  { id: "phone", label: "Telefon", aliases: ["telefon", "arama", "rehber"], androidActionIntent: "tel:", category: "system" },
+  { id: "messages", label: "Mesajlar", aliases: ["mesajlar", "sms"], androidActionIntent: "sms:", category: "system" },
+  { id: "clock", label: "Saat / Alarm", aliases: ["saat", "alarm", "alarmlar"], androidActionIntent: "intent:#Intent;action=android.intent.action.SHOW_ALARMS;end", androidPackage: "com.google.android.deskclock", category: "system" },
+  { id: "files", label: "Dosyalar", aliases: ["dosyalar", "dosya gezgini", "files"], androidPackage: "com.google.android.apps.nbu.files", desktopBridgePreferred: true, category: "system" },
+  { id: "photos", label: "Fotoğraflar / Galeri", aliases: ["fotoğraflar", "galeri", "photos"], webUrl: "https://photos.google.com", androidPackage: "com.google.android.apps.photos", category: "system" },
+];
 
 export function getOrCreateBridgeToken(): string {
   try {
@@ -105,39 +161,6 @@ export function saveWakeEnabled(enabled: boolean): void {
   try {
     localStorage.setItem(WAKE_ENABLED_STORAGE_KEY, enabled ? "true" : "false");
   } catch {}
-}
-
-export function loadAppPermissions(): Record<string, AppPermissionRule> {
-  try {
-    const raw = localStorage.getItem(APP_PERMISSIONS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-export function saveAppPermissionRule(key: string, label: string, status: AppPermissionStatus): Record<string, AppPermissionRule> {
-  const existing = loadAppPermissions();
-  const next: Record<string, AppPermissionRule> = {
-    ...existing,
-    [key]: { key, label, status, updatedAt: Date.now() },
-  };
-  try {
-    localStorage.setItem(APP_PERMISSIONS_STORAGE_KEY, JSON.stringify(next));
-  } catch {}
-  return next;
-}
-
-export function removeAppPermissionRule(key: string): Record<string, AppPermissionRule> {
-  const existing = loadAppPermissions();
-  const next = { ...existing };
-  delete next[key];
-  try {
-    localStorage.setItem(APP_PERMISSIONS_STORAGE_KEY, JSON.stringify(next));
-  } catch {}
-  return next;
 }
 
 export async function pingLocalBridge(token?: string): Promise<{ connected: boolean; platform?: string; appCount?: number }> {
@@ -237,20 +260,20 @@ export function speakImmediate(text: string, language = "tr"): Promise<void> {
         ru: "ru-RU",
       };
       utterance.lang = voiceLangMap[language] || "tr-TR";
-      utterance.rate = 1.06;
+      utterance.rate = 1.08;
       utterance.onend = () => resolve();
       utterance.onerror = () => resolve();
       window.speechSynthesis.speak(utterance);
-      setTimeout(resolve, 4000);
+      setTimeout(resolve, 3000);
     } catch {
       resolve();
     }
   });
 }
 
-// Detects "Hey CNR" and common speech-to-text variants
+// Comprehensive Turkish + English phonetic transcriptions of "Hey CNR"
 const WAKE_WORD_REGEX =
-  /\b(?:hey|ey|selam|merhaba|alo)?\s*(?:cnr|c\.?\s*n\.?\s*r\.?|cener|cenere|ce\s*ne\s*re|cene\s*re)\b[,:\s.!?-]*/i;
+  /(?:^|\s)(?:(?:hey|ey|he|selam|merhaba|alo)\s+)?(?:c\.?\s*n\.?\s*r\.?|cnr|ce\s*ne\s*re|cenere|cener|ce\s*ner|caner|cenar|çınar|cinar|çinar|siner|senar|sener|şener|si\s*en\s*ar|ci\s*en\s*ar|ce\s*en\s*ar)(?:['’]?(?:ye|ya|e|a|yi|yı|i|ı))?(?=$|[\s,.:;!?-])/i;
 
 export function detectHeyCnrTrigger(transcript: string): { triggered: boolean; command: string } {
   const trimmed = (transcript || "").trim();
@@ -261,24 +284,21 @@ export function detectHeyCnrTrigger(transcript: string): { triggered: boolean; c
     return { triggered: false, command: "" };
   }
 
-  const matchedChunk = match[0].toLowerCase();
-  const hasExplicitWake = /^(?:hey|ey|selam|merhaba|alo)\b/.test(matchedChunk) || match.index === 0;
-  if (!hasExplicitWake) {
+  const matchedText = match[0].trim().toLowerCase();
+  const hasExplicitPrefix = /^(?:hey|ey|he|selam|merhaba|alo)\b/.test(matchedText);
+  const startsAtBeginning = match.index <= 1;
+
+  // Avoid accidentally triggering mid-sentence unless preceded by a wake word ("hey cnr" etc.)
+  if (!hasExplicitPrefix && !startsAtBeginning) {
     return { triggered: false, command: "" };
   }
 
-  const afterWake = trimmed.slice(match.index + match[0].length).trim();
-  return { triggered: true, command: afterWake };
-}
+  const afterWake = trimmed
+    .slice(match.index + match[0].length)
+    .replace(/^[,:.\s!?-]+/, "")
+    .trim();
 
-function isSafeHttpsUrl(raw?: string): boolean {
-  if (!raw) return false;
-  try {
-    const u = new URL(raw);
-    return u.protocol === "https:" || u.protocol === "http:" || u.protocol === "intent:";
-  } catch {
-    return false;
-  }
+  return { triggered: true, command: afterWake };
 }
 
 export function isAndroidDevice(): boolean {
@@ -286,32 +306,71 @@ export function isAndroidDevice(): boolean {
   return /Android/i.test(navigator.userAgent || "");
 }
 
-function buildAndroidIntentUrl(httpsUrl: string, appName?: string): string {
-  if (!isAndroidDevice() || !httpsUrl.startsWith("https://")) return httpsUrl;
-  const pkgMap: Record<string, string> = {
-    youtube: "com.google.android.youtube",
-    spotify: "com.spotify.music",
-    whatsapp: "com.whatsapp",
-    instagram: "com.instagram.android",
-    maps: "com.google.android.apps.maps",
-  };
-  const pkg = appName ? pkgMap[appName.toLowerCase()] : undefined;
-  if (!pkg) return httpsUrl;
+function isSafeLaunchUri(raw?: string): boolean {
+  if (!raw) return false;
+  const lower = raw.trim().toLowerCase();
+  return (
+    lower.startsWith("https://") ||
+    lower.startsWith("http://") ||
+    lower.startsWith("intent:") ||
+    lower.startsWith("tel:") ||
+    lower.startsWith("sms:") ||
+    lower.startsWith("market:")
+  );
+}
+
+export function buildAndroidLaunchUri(entry: {
+  webUrl?: string;
+  androidPackage?: string;
+  androidActionIntent?: string;
+}, customUrl?: string): string | undefined {
+  if (entry.androidActionIntent && isSafeLaunchUri(entry.androidActionIntent)) {
+    return entry.androidActionIntent;
+  }
+  const targetHttp = customUrl || entry.webUrl;
+  if (entry.androidPackage) {
+    if (targetHttp && targetHttp.startsWith("https://")) {
+      try {
+        const u = new URL(targetHttp);
+        const pathPart = `${u.host}${u.pathname}${u.search}`;
+        return `intent://${pathPart}#Intent;scheme=https;package=${entry.androidPackage};S.browser_fallback_url=${encodeURIComponent(targetHttp)};end`;
+      } catch {}
+    }
+    const storeFallback = encodeURIComponent(`https://play.google.com/store/apps/details?id=${entry.androidPackage}`);
+    return `intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=${entry.androidPackage};S.browser_fallback_url=${storeFallback};end`;
+  }
+  return targetHttp;
+}
+
+export function openAndroidSystemAppSettings(packageName = "com.cnr.app"): boolean {
+  if (!isAndroidDevice()) return false;
+  const intentUri = `intent:#Intent;action=android.settings.APPLICATION_DETAILS_SETTINGS;data=package:${packageName};end`;
   try {
-    const parsed = new URL(httpsUrl);
-    const pathAndQuery = `${parsed.host}${parsed.pathname}${parsed.search}`;
-    return `intent://${pathAndQuery}#Intent;scheme=https;package=${pkg};S.browser_fallback_url=${encodeURIComponent(httpsUrl)};end`;
+    window.location.assign(intentUri);
+    return true;
   } catch {
-    return httpsUrl;
+    return false;
   }
 }
 
 function normalizeAppToken(raw: string): string {
   return String(raw || "")
     .toLowerCase()
-    .replace(/['’]?(?:u|ü|ı|i|yi|yı|yu|yü|a|e|ya|ye|da|de|ta|te)?$/i, "")
-    .replace(/[^a-z0-9çğıöşü\s-]+/gi, " ")
+    .replace(/['’]?(?:u|ü|ı|i|yi|yı|yu|yü|a|e|ya|ye|da|de|ta|te|na|ne|ni|nı)?$/i, "")
+    .replace(/[^a-z0-9çğıöşü\s+-]+/gi, " ")
+    .replace(/\s+/g, " ")
     .trim();
+}
+
+export function findCatalogApp(query: string): UniversalAppEntry | undefined {
+  const norm = normalizeAppToken(query);
+  if (!norm) return undefined;
+  return UNIVERSAL_APP_CATALOG.find(
+    (entry) =>
+      entry.id === norm ||
+      entry.label.toLowerCase() === norm ||
+      entry.aliases.some((alias) => alias === norm || norm.includes(alias) || (norm.length >= 4 && alias.includes(norm)))
+  );
 }
 
 export function matchFastDeviceCommand(
@@ -332,6 +391,7 @@ export function matchFastDeviceCommand(
       return {
         action: "search_youtube",
         appName: "youtube",
+        androidPackage: "com.google.android.youtube",
         query: q,
         url: `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`,
         spokenReply: language === "tr" ? `YouTube'da ${q} açılıyor.` : `Searching YouTube for ${q}.`,
@@ -340,17 +400,24 @@ export function matchFastDeviceCommand(
     }
   }
 
-  if (/\byoutube(?:'a|'e|'ya|a|e)?\s*(gir|aç|git|başlat)?\b/i.test(lower) && !/\bnedir\b|\bkimdir\b|\bnasıl\b/i.test(lower)) {
-    return {
-      action: "open_url",
-      appName: "youtube",
-      url: "https://www.youtube.com",
-      spokenReply: language === "tr" ? "YouTube açılıyor." : "Opening YouTube.",
-      requiresBridge: false,
-    };
+  // 2. Spotify search
+  const spotifySearchMatch = cmd.match(/spotify(?:'da|'de|da|de)?\s+(.+?)\s+(?:aç|ara|çal|oynat)$/i);
+  if (spotifySearchMatch && spotifySearchMatch[1] && !/^(a|ı|yı)?\s*(aç|gir)$/i.test(spotifySearchMatch[1].trim())) {
+    const q = spotifySearchMatch[1].replace(/\b(şarkısını|müziğini|albümünü|listesini)\b/gi, "").trim();
+    if (q) {
+      return {
+        action: "open_url",
+        appName: "spotify",
+        androidPackage: "com.spotify.music",
+        query: q,
+        url: `https://open.spotify.com/search/${encodeURIComponent(q)}`,
+        spokenReply: language === "tr" ? `Spotify'da ${q} açılıyor.` : `Opening ${q} on Spotify.`,
+        requiresBridge: false,
+      };
+    }
   }
 
-  // 2. Google Search
+  // 3. Google Search
   const googleMatch = cmd.match(/google(?:'da|'de|da|de)?\s+(.+?)\s*(?:ara|bul|arat|aç)$/i);
   if (googleMatch && googleMatch[1]) {
     const q = googleMatch[1].trim();
@@ -364,13 +431,14 @@ export function matchFastDeviceCommand(
     };
   }
 
-  // 3. Google Maps
+  // 4. Google Maps
   const mapsMatch = cmd.match(/(?:harita|haritalar|maps|yol tarifi)(?:'da|'de|'ta|'te)?\s+(.+?)(?:\s+(?:aç|göster|bul))?$/i);
   if (mapsMatch && mapsMatch[1]) {
     const q = mapsMatch[1].trim();
     return {
       action: "open_maps",
       appName: "maps",
+      androidPackage: "com.google.android.apps.maps",
       query: q,
       url: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`,
       spokenReply: language === "tr" ? `Haritalarda ${q} açılıyor.` : `Opening Maps for ${q}.`,
@@ -378,18 +446,19 @@ export function matchFastDeviceCommand(
     };
   }
 
-  // 4. Close app command
+  // 5. Close app command
   const closeMatch = cmd.match(/^(.+?)(?:'ı|'i|'u|'ü|yı|yi|yu|yü)?\s+(?:kapat|sonlandır|çık)$/i);
   if (closeMatch && closeMatch[1] && !/sesi|pencere/i.test(closeMatch[1])) {
     const targetName = normalizeAppToken(closeMatch[1]);
     const matchedDiscovered = discoveredApps.find(
       (a) => a.id === targetName || a.name.toLowerCase().includes(targetName)
     );
-    if (matchedDiscovered || /(spotify|discord|youtube|whatsapp|hesap makinesi|calculator|not defteri|notepad|terminal|chrome|edge)/i.test(targetName)) {
-      const label = matchedDiscovered?.name || closeMatch[1].trim();
+    const catalogHit = findCatalogApp(targetName);
+    if (matchedDiscovered || catalogHit) {
+      const label = matchedDiscovered?.name || catalogHit?.label || closeMatch[1].trim();
       return {
         action: "close_app",
-        appId: matchedDiscovered?.id,
+        appId: matchedDiscovered?.id || catalogHit?.id,
         appName: label,
         spokenReply: language === "tr" ? `${label} kapatılıyor.` : `Closing ${label}.`,
         requiresBridge: true,
@@ -397,7 +466,7 @@ export function matchFastDeviceCommand(
     }
   }
 
-  // 5. Window controls
+  // 6. Window controls
   if (/\b(?:cnr(?:'ı|'i|yı)?\s*(?:aç|öne al|getir|odakla)|uygulamayı öne al)\b/i.test(lower)) {
     return {
       action: "window_control",
@@ -432,7 +501,7 @@ export function matchFastDeviceCommand(
     };
   }
 
-  // 6. System controls
+  // 7. System controls
   if (/\bekran\s*görüntüsü\s*(?:al|çek)\b|\bscreenshot\b/i.test(lower)) {
     return {
       action: "system_action",
@@ -450,7 +519,7 @@ export function matchFastDeviceCommand(
     };
   }
 
-  // 7. Media playback controls
+  // 8. Media playback controls
   if (/\b(?:müziği|şarkıyı|medyayı|videoyu)?\s*(?:durdur|duraklat|devam et|oynat|başlat)\b/i.test(lower)) {
     return {
       action: "media_control",
@@ -476,64 +545,6 @@ export function matchFastDeviceCommand(
     };
   }
 
-  // 8. Known apps & dynamically discovered installed apps
-  const appShortcuts: Array<{ regex: RegExp; appName: string; url: string; labelTr: string; labelEn: string; bridgePreferred?: boolean }> = [
-    { regex: /\bspotify(?:'a|'ı|yı|a)?\s*(gir|aç|başlat|çal)?\b/i, appName: "spotify", url: "https://open.spotify.com", labelTr: "Spotify", labelEn: "Spotify", bridgePreferred: true },
-    { regex: /\bwhatsapp(?:'a|'ı|a)?\s*(gir|aç|başlat)?\b/i, appName: "whatsapp", url: "https://web.whatsapp.com", labelTr: "WhatsApp", labelEn: "WhatsApp" },
-    { regex: /\binstagram(?:'a|'ı|a)?\s*(gir|aç)?\b/i, appName: "instagram", url: "https://www.instagram.com", labelTr: "Instagram", labelEn: "Instagram" },
-    { regex: /\bgmail(?:'e|'i|e)?\s*(gir|aç)?\b/i, appName: "gmail", url: "https://mail.google.com", labelTr: "Gmail", labelEn: "Gmail" },
-    { regex: /\bgithub(?:'a|'ı|a)?\s*(gir|aç)?\b/i, appName: "github", url: "https://github.com", labelTr: "GitHub", labelEn: "GitHub" },
-    { regex: /\bnetflix(?:'e|'i|e)?\s*(gir|aç)?\b/i, appName: "netflix", url: "https://www.netflix.com", labelTr: "Netflix", labelEn: "Netflix" },
-    { regex: /\btwitch(?:'e|'i|e)?\s*(gir|aç)?\b/i, appName: "twitch", url: "https://www.twitch.tv", labelTr: "Twitch", labelEn: "Twitch" },
-    { regex: /\b(?:hesap makinesi|calculator)(?:ni|nı)?\s*(?:aç|başlat)?\b/i, appName: "calculator", url: "", labelTr: "Hesap Makinesi", labelEn: "Calculator", bridgePreferred: true },
-    { regex: /\b(?:not defteri|notepad|notlar)(?:ni|nı)?\s*(?:aç|başlat)?\b/i, appName: "notepad", url: "", labelTr: "Not Defteri", labelEn: "Notepad", bridgePreferred: true },
-    { regex: /\b(?:terminal|komut satırı|cmd)(?:i|ı)?\s*(?:aç|başlat)?\b/i, appName: "terminal", url: "", labelTr: "Terminal", labelEn: "Terminal", bridgePreferred: true },
-    { regex: /\b(?:ayarlar|sistem ayarları)(?:ı|i)?\s*(?:aç|başlat)?\b/i, appName: "settings", url: "", labelTr: "Ayarlar", labelEn: "Settings", bridgePreferred: true },
-    { regex: /\b(?:dosya gezgini|dosyalar)(?:ni|nı)?\s*(?:aç|başlat)?\b/i, appName: "files", url: "", labelTr: "Dosya Gezgini", labelEn: "Files", bridgePreferred: true },
-  ];
-
-  for (const item of appShortcuts) {
-    if (item.regex.test(lower) && !/\bnedir\b|\bkimdir\b|\bnasıl\b/i.test(lower)) {
-      if (item.bridgePreferred && !item.url) {
-        return {
-          action: "open_app",
-          appName: item.appName,
-          spokenReply: language === "tr" ? `${item.labelTr} başlatılıyor.` : `Opening ${item.labelEn}.`,
-          requiresBridge: true,
-        };
-      }
-      return {
-        action: "open_url",
-        appName: item.appName,
-        url: item.url,
-        spokenReply: language === "tr" ? `${item.labelTr} açılıyor.` : `Opening ${item.labelEn}.`,
-        requiresBridge: false,
-      };
-    }
-  }
-
-  // Dynamic match against installed desktop apps discovered by local bridge
-  const openAppVerbMatch = cmd.match(/^(.+?)\s+(?:aç|başlat|çalıştır|gir|open|launch)$/i);
-  if (openAppVerbMatch && openAppVerbMatch[1] && discoveredApps.length > 0) {
-    const candidate = normalizeAppToken(openAppVerbMatch[1]);
-    const matched = discoveredApps.find(
-      (a) =>
-        a.id === candidate ||
-        normalizeAppToken(a.name) === candidate ||
-        normalizeAppToken(a.name).includes(candidate) ||
-        (candidate.length >= 3 && a.id.includes(candidate))
-    );
-    if (matched) {
-      return {
-        action: "open_app",
-        appId: matched.id,
-        appName: matched.name,
-        spokenReply: language === "tr" ? `${matched.name} açılıyor.` : `Opening ${matched.name}.`,
-        requiresBridge: true,
-      };
-    }
-  }
-
   // 9. Timers
   const timerMatch = cmd.match(/(\d+)\s*(saniye|sn|dakika|dk|saat)(?:lik)?\s*(?:zamanlayıcı|sayaç|alarm)?\s*(?:kur|başlat|ayarla)?/i);
   if (timerMatch && /(?:zamanlayıcı|sayaç|alarm|kur|başlat|ayarla)/i.test(lower)) {
@@ -548,7 +559,7 @@ export function matchFastDeviceCommand(
     };
   }
 
-  // 10. OS Volume via local bridge
+  // 10. OS Volume
   if (/\bsesi\s*(?:aç|yükselt|artır|arttır)\b|\bses\s*artır\b/i.test(lower)) {
     return {
       action: "volume_control",
@@ -608,6 +619,65 @@ export function matchFastDeviceCommand(
     };
   }
 
+  // 12. Match ANY app from UNIVERSAL_APP_CATALOG or Bridge Discovered Apps
+  if (!/\bnedir\b|\bkimdir\b|\bnasıl\b|\bne zaman\b/i.test(lower)) {
+    const openMatch = cmd.match(/^(.+?)\s+(?:uygulamasını|uygulamasını aç|aç|gir|başlat|çalıştır|open|launch)$/i);
+    const candidatePhrase = openMatch ? openMatch[1] : cmd;
+    const normCandidate = normalizeAppToken(candidatePhrase);
+
+    // Check dynamic bridge-discovered apps first
+    if (discoveredApps.length > 0 && openMatch) {
+      const matchedDisc = discoveredApps.find(
+        (a) =>
+          a.id === normCandidate ||
+          normalizeAppToken(a.name) === normCandidate ||
+          normalizeAppToken(a.name).includes(normCandidate) ||
+          (normCandidate.length >= 3 && a.id.includes(normCandidate))
+      );
+      if (matchedDisc) {
+        return {
+          action: "open_app",
+          appId: matchedDisc.id,
+          appName: matchedDisc.name,
+          spokenReply: language === "tr" ? `${matchedDisc.name} açılıyor.` : `Opening ${matchedDisc.name}.`,
+          requiresBridge: true,
+        };
+      }
+    }
+
+    // Check universal 50+ app catalog (works on Android, Desktop & Browser alike!)
+    const catalogApp = findCatalogApp(candidatePhrase);
+    if (catalogApp) {
+      const hasWebOrAndroid = !!(catalogApp.webUrl || catalogApp.androidPackage || catalogApp.androidActionIntent);
+      return {
+        action: catalogApp.desktopBridgePreferred && !hasWebOrAndroid ? "open_app" : "open_url",
+        appId: catalogApp.id,
+        appName: catalogApp.label,
+        url: catalogApp.webUrl,
+        androidPackage: catalogApp.androidPackage,
+        androidIntentUri: catalogApp.androidActionIntent,
+        spokenReply: language === "tr" ? `${catalogApp.label} açılıyor.` : `Opening ${catalogApp.label}.`,
+        requiresBridge: !!catalogApp.desktopBridgePreferred && !catalogApp.webUrl,
+      };
+    }
+
+    // Universal catch-all for "<AnyAppName> aç" even if not in catalog!
+    if (openMatch && normCandidate.length >= 2 && normCandidate.split(" ").length <= 3) {
+      const cleanName = openMatch[1].replace(/['’]?(?:ya|ye|a|e|yı|yi|ı|i|yu|yü)$/i, "").trim();
+      if (cleanName) {
+        return {
+          action: "open_app",
+          appName: cleanName,
+          url: isAndroidDevice()
+            ? `https://play.google.com/store/search?q=${encodeURIComponent(cleanName)}&c=apps`
+            : `https://www.google.com/search?q=${encodeURIComponent(cleanName)}`,
+          spokenReply: language === "tr" ? `${cleanName} açılıyor.` : `Opening ${cleanName}.`,
+          requiresBridge: false,
+        };
+      }
+    }
+  }
+
   return null;
 }
 
@@ -644,76 +714,26 @@ export async function resolveDeviceIntent(
   };
 }
 
-export function getPermissionMetadataForIntent(intent: DeviceIntentResult, language = "tr"): {
-  requiresPermission: boolean;
-  key: string;
-  appLabel: string;
-  actionLabel: string;
-} {
-  if (
-    intent.action === "chat_fallback" ||
-    intent.action === "set_timer" ||
-    intent.action === "workspace_action"
-  ) {
-    return { requiresPermission: false, key: "", appLabel: "", actionLabel: "" };
-  }
+function launchUriCrossPlatform(uri: string): boolean {
+  if (!isSafeLaunchUri(uri)) return false;
 
-  if (intent.action === "volume_control") {
-    return {
-      requiresPermission: true,
-      key: "system:audio",
-      appLabel: language === "tr" ? "Sistem Sesi" : "System Audio",
-      actionLabel: language === "tr" ? "Cihaz sesini yönetme" : "Control system volume",
-    };
-  }
-
-  if (intent.action === "media_control") {
-    return {
-      requiresPermission: true,
-      key: "system:media",
-      appLabel: language === "tr" ? "Medya Oynatma" : "Media Controls",
-      actionLabel: language === "tr" ? "Medya oynatmayı kontrol etme" : "Control media playback",
-    };
-  }
-
-  if (intent.action === "window_control") {
-    if (intent.windowCommand === "focus_cnr") {
-      return { requiresPermission: false, key: "", appLabel: "", actionLabel: "" };
+  // Special Android/device URIs (intent://, tel:, sms:, market:) launch reliably via location.assign
+  const isNativeScheme = /^(?:intent:|tel:|sms:|market:)/i.test(uri);
+  if (isNativeScheme) {
+    try {
+      window.location.assign(uri);
+      return true;
+    } catch {
+      return false;
     }
-    return {
-      requiresPermission: true,
-      key: "system:window",
-      appLabel: language === "tr" ? "Pencere Yönetimi" : "Window Control",
-      actionLabel: language === "tr" ? "Aktif pencereleri yönetme" : "Manage OS windows",
-    };
   }
 
-  if (intent.action === "system_action") {
-    return {
-      requiresPermission: true,
-      key: `system:${intent.systemCommand || "system"}`,
-      appLabel: intent.systemCommand === "lock_screen" ? (language === "tr" ? "Ekran Kilidi" : "Screen Lock") : (language === "tr" ? "Ekran Görüntüsü" : "Screenshot"),
-      actionLabel: language === "tr" ? "Sistem eylemini çalıştırma" : "Run system action",
-    };
-  }
+  try {
+    const win = window.open(uri, "_blank", "noopener,noreferrer");
+    if (win) return true;
+  } catch {}
 
-  const rawApp = (intent.appId || intent.appName || "web").toLowerCase().trim();
-  const cleanId = rawApp.replace(/[^a-z0-9_-]+/g, "-");
-  const friendlyLabel = intent.appName
-    ? intent.appName.charAt(0).toUpperCase() + intent.appName.slice(1)
-    : "Uygulama";
-
-  const verb =
-    intent.action === "close_app"
-      ? (language === "tr" ? "uygulamasını kapatma" : "close app")
-      : (language === "tr" ? "uygulamasını açma / kontrol etme" : "open & control app");
-
-  return {
-    requiresPermission: true,
-    key: `app:${cleanId}`,
-    appLabel: friendlyLabel,
-    actionLabel: `${friendlyLabel} ${verb}`,
-  };
+  return false;
 }
 
 export async function executeDeviceIntent(
@@ -722,49 +742,11 @@ export async function executeDeviceIntent(
   options: {
     bridgeConnected: boolean;
     language: string;
-    bypassPermissionOnce?: boolean;
   }
 ): Promise<DeviceExecutionOutcome> {
-  const { bridgeConnected, language, bypassPermissionOnce = false } = options;
+  const { bridgeConnected, language } = options;
 
-  // Check First-Run App / System Permission Gate
-  const permMeta = getPermissionMetadataForIntent(intent, language);
-  if (permMeta.requiresPermission && !bypassPermissionOnce) {
-    const registry = loadAppPermissions();
-    const rule = registry[permMeta.key];
-    if (!rule || rule.status !== "always_allow") {
-      if (rule?.status === "denied") {
-        return {
-          executed: false,
-          usedBridge: false,
-          message:
-            language === "tr"
-              ? `${permMeta.appLabel} için izin kapalı. Cihaz Kontrolü > Uygulamalar sekmesinden açabilirsiniz.`
-              : `Permission for ${permMeta.appLabel} is denied.`,
-        };
-      }
-      const askText =
-        language === "tr"
-          ? `${permMeta.appLabel} için sistem izni gerekiyor. İzin veriyor musunuz?`
-          : `Permission needed for ${permMeta.appLabel}. Allow access?`;
-      void speakImmediate(askText, language);
-      return {
-        executed: false,
-        usedBridge: false,
-        needsPermission: true,
-        permissionPrompt: {
-          key: permMeta.key,
-          appLabel: permMeta.appLabel,
-          actionLabel: permMeta.actionLabel,
-          intent,
-          rawCommand,
-        },
-        message: askText,
-      };
-    }
-  }
-
-  // Speak short confirmation immediately without blocking the command launch
+  // Speak short confirmation immediately without blocking launch
   if (intent.spokenReply && intent.action !== "chat_fallback") {
     void speakImmediate(intent.spokenReply, language);
   }
@@ -824,49 +806,75 @@ export async function executeDeviceIntent(
         };
       }
     }
-    if (intent.url && isSafeHttpsUrl(intent.url)) {
-      const target = buildAndroidIntentUrl(intent.url, intent.appName);
-      const win = window.open(target, "_blank", "noopener,noreferrer");
+
+    // Android & Mobile fallback for ANY app (even when desktop/Termux bridge isn't running)
+    const catalogMatch = intent.appName ? findCatalogApp(intent.appName) : undefined;
+    const targetUri = isAndroidDevice()
+      ? buildAndroidLaunchUri(
+          {
+            webUrl: intent.url || catalogMatch?.webUrl,
+            androidPackage: intent.androidPackage || catalogMatch?.androidPackage,
+            androidActionIntent: intent.androidIntentUri || catalogMatch?.androidActionIntent,
+          },
+          intent.url
+        )
+      : intent.url || catalogMatch?.webUrl;
+
+    if (targetUri && isSafeLaunchUri(targetUri)) {
+      const launched = launchUriCrossPlatform(targetUri);
       return {
-        executed: !!win,
+        executed: launched,
         usedBridge: false,
-        popupBlocked: !win,
-        pendingUrl: !win ? target : undefined,
-        message: !win
-          ? (language === "tr" ? "Tarayıcı açılır pencere izni bekliyor." : "Waiting for browser popup approval.")
+        popupBlocked: !launched,
+        pendingUrl: !launched ? targetUri : undefined,
+        message: !launched
+          ? (language === "tr" ? "Tarayıcı açılır pencere izni gerekiyor — açmak için dokunun." : "Popup blocked. Tap to open.")
           : intent.spokenReply,
       };
     }
+
     return {
       executed: false,
       usedBridge: false,
       message:
         language === "tr"
-          ? "Bu sistem işlemi için Yerel Masaüstü / Android Köprüsü çalıştırılmalıdır."
-          : "Local Desktop / Android Bridge is required for this system action.",
+          ? "Bu masaüstü sistem işlemi için Yerel Cihaz Köprüsü çalıştırılmalıdır."
+          : "Local Desktop Bridge is required for this system action.",
     };
   }
 
-  // URL / Search / Maps actions
-  const rawUrl = intent.url && isSafeHttpsUrl(intent.url) ? intent.url : undefined;
-  if (rawUrl) {
-    if (bridgeConnected) {
-      const ok = await sendToLocalBridge({
-        action: intent.action,
-        url: rawUrl,
-        appName: intent.appName,
-      });
-      if (ok) {
-        return {
-          executed: true,
-          usedBridge: true,
-          message: intent.spokenReply,
-        };
-      }
-    }
+  // URL / Search / Maps / Catalog Web & Android actions
+  const catalogMatch = intent.appName ? findCatalogApp(intent.appName) : undefined;
+  const rawUrl = intent.url || catalogMatch?.webUrl;
 
-    const targetUrl = buildAndroidIntentUrl(rawUrl, intent.appName);
-    const opened = window.open(targetUrl, "_blank", "noopener,noreferrer");
+  if (bridgeConnected && rawUrl && isSafeLaunchUri(rawUrl)) {
+    const ok = await sendToLocalBridge({
+      action: intent.action,
+      url: rawUrl,
+      appName: intent.appName,
+    });
+    if (ok) {
+      return {
+        executed: true,
+        usedBridge: true,
+        message: intent.spokenReply,
+      };
+    }
+  }
+
+  const finalUri = isAndroidDevice()
+    ? buildAndroidLaunchUri(
+        {
+          webUrl: rawUrl,
+          androidPackage: intent.androidPackage || catalogMatch?.androidPackage,
+          androidActionIntent: intent.androidIntentUri || catalogMatch?.androidActionIntent,
+        },
+        rawUrl
+      )
+    : rawUrl;
+
+  if (finalUri && isSafeLaunchUri(finalUri)) {
+    const opened = launchUriCrossPlatform(finalUri);
     if (opened) {
       return {
         executed: true,
@@ -874,12 +882,11 @@ export async function executeDeviceIntent(
         message: intent.spokenReply,
       };
     }
-
     return {
       executed: false,
       usedBridge: false,
       popupBlocked: true,
-      pendingUrl: targetUrl,
+      pendingUrl: finalUri,
       message: language === "tr" ? "Tarayıcı açılır pencereyi engelledi. Açmak için dokunun." : "Popup blocked by browser. Tap to open.",
     };
   }

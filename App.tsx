@@ -33,19 +33,15 @@ import {
   saveBackgroundTasks,
 } from "./services/backgroundEngineService";
 import {
-  AppPermissionRule,
   DiscoveredAppEntry,
-  PendingPermissionPrompt,
   detectHeyCnrTrigger,
   executeDeviceIntent,
   fetchInstalledAppsFromBridge,
   isWakeEnabledSaved,
-  loadAppPermissions,
   matchFastDeviceCommand,
   pingLocalBridge,
   playWakeChime,
   resolveDeviceIntent,
-  saveAppPermissionRule,
   saveWakeEnabled,
   sendToLocalBridge,
   speakImmediate,
@@ -830,8 +826,6 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
   const [bridgeConnected, setBridgeConnected] = useState(false);
   const [bridgePlatform, setBridgePlatform] = useState<string | undefined>(undefined);
   const [discoveredApps, setDiscoveredApps] = useState<DiscoveredAppEntry[]>([]);
-  const [appPermissions, setAppPermissions] = useState<Record<string, AppPermissionRule>>(() => loadAppPermissions());
-  const [pendingPermission, setPendingPermission] = useState<PendingPermissionPrompt | null>(null);
   const [keepAliveEnabled, setKeepAliveEnabled] = useState<boolean>(() => isBackgroundKeepAliveEnabled());
   const [wakeLockActive, setWakeLockActive] = useState<boolean>(false);
   const [backgroundTasks, setBackgroundTasks] = useState<BackgroundTaskRecord[]>(() => loadBackgroundTasks());
@@ -841,14 +835,14 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
   wakeEnabledRef.current = wakeEnabled;
   const discoveredAppsRef = useRef(discoveredApps);
   discoveredAppsRef.current = discoveredApps;
-  const pendingPermissionRef = useRef(pendingPermission);
-  pendingPermissionRef.current = pendingPermission;
   const wakeRecognitionRef = useRef<any>(null);
   const awaitingCommandRef = useRef(false);
   const awaitingTimeoutRef = useRef<number | null>(null);
   const lastWakeCmdAtRef = useRef(0);
+  const pausedForManualMicRef = useRef(false);
+  const ttsEchoIgnoreUntilRef = useRef(0);
+  const resumeWakeListenerRef = useRef<() => void>(() => {});
   const executeVoiceCommandRef = useRef<(cmd: string) => void>(() => {});
-  const resolvePermissionVoiceRef = useRef<(decision: "once" | "always" | "deny") => void>(() => {});
 
   // Internal Geolocation & Location Awareness (Seamless background support)
   const [currentLocation, setCurrentLocation] = useState<UserLocation | null>(() => locationService.getCachedLocation());
@@ -1699,6 +1693,15 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
       return;
     }
 
+    // Pause continuous Hey CNR listener briefly so Chrome/Android does not collide on the mic
+    if (wakeRecognitionRef.current) {
+      pausedForManualMicRef.current = true;
+      try {
+        wakeRecognitionRef.current.abort?.();
+        wakeRecognitionRef.current.stop?.();
+      } catch {}
+    }
+
     const recognition = new SpeechRecognition();
     const voiceLangMap: Record<string, string> = {
       tr: "tr-TR",
@@ -1714,7 +1717,16 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
     recognition.interimResults = false;
 
     recognition.onstart = () => setIsRecording(true);
-    recognition.onend = () => setIsRecording(false);
+    recognition.onerror = () => {
+      setIsRecording(false);
+      pausedForManualMicRef.current = false;
+      resumeWakeListenerRef.current();
+    };
+    recognition.onend = () => {
+      setIsRecording(false);
+      pausedForManualMicRef.current = false;
+      resumeWakeListenerRef.current();
+    };
     recognition.onresult = (event: any) => {
       const transcript = event.results[0][0].transcript;
       const wakeHit = detectHeyCnrTrigger(transcript);
@@ -1722,7 +1734,7 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
         executeVoiceCommandRef.current(wakeHit.command);
         return;
       }
-      if (matchFastDeviceCommand(transcript, language)) {
+      if (matchFastDeviceCommand(transcript, language, discoveredAppsRef.current)) {
         executeVoiceCommandRef.current(transcript);
         return;
       }
@@ -1880,9 +1892,8 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
   ) => {
     setWakeStatusText(outcome.message);
 
-    if (outcome.needsPermission && outcome.permissionPrompt) {
-      setPendingPermission(outcome.permissionPrompt);
-      return;
+    if (intent.spokenReply && intent.action !== "chat_fallback") {
+      ttsEchoIgnoreUntilRef.current = Date.now() + 1400;
     }
 
     if (outcome.workspaceCommand) {
@@ -1912,43 +1923,6 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
     if (outcome.chatFallbackCommand) {
       handleSend(null, outcome.chatFallbackCommand);
     }
-  };
-
-  const handleResolvePermission = async (decision: "once" | "always" | "deny") => {
-    const current = pendingPermissionRef.current;
-    if (!current) return;
-    setPendingPermission(null);
-
-    if (decision === "deny") {
-      const updated = saveAppPermissionRule(current.key, current.appLabel, "denied");
-      setAppPermissions(updated);
-      setWakeStatusText(
-        language === "tr"
-          ? `${current.appLabel} izni reddedildi.`
-          : `Denied permission for ${current.appLabel}.`
-      );
-      return;
-    }
-
-    if (decision === "always") {
-      const updated = saveAppPermissionRule(current.key, current.appLabel, "always_allow");
-      setAppPermissions(updated);
-    }
-
-    setWakePhase("executing");
-    const outcome = await executeDeviceIntent(current.intent, current.rawCommand, {
-      bridgeConnected,
-      language,
-      bypassPermissionOnce: true,
-    });
-    applyOutcomeSideEffects(outcome, current.intent, current.rawCommand);
-    setTimeout(() => {
-      setWakePhase(wakeEnabledRef.current ? "listening" : "idle");
-    }, 900);
-  };
-
-  resolvePermissionVoiceRef.current = (decision) => {
-    void handleResolvePermission(decision);
   };
 
   const handleDeviceVoiceCommand = async (rawCommand: string) => {
@@ -2017,6 +1991,8 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
     }
 
     let stopped = false;
+    let restartTimer: number | null = null;
+    let backoffMs = 350;
     const voiceLangMap: Record<string, string> = {
       tr: "tr-TR",
       en: "en-US",
@@ -2027,16 +2003,40 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
       ru: "ru-RU",
     };
 
+    const scheduleRestart = (delayMs?: number) => {
+      if (stopped || !wakeEnabledRef.current || pausedForManualMicRef.current) return;
+      if (restartTimer) window.clearTimeout(restartTimer);
+      restartTimer = window.setTimeout(() => {
+        restartTimer = null;
+        startListener();
+      }, delayMs ?? backoffMs);
+    };
+
     const startListener = () => {
-      if (stopped || !wakeEnabledRef.current) return;
+      if (stopped || !wakeEnabledRef.current || pausedForManualMicRef.current) return;
+
+      // Cleanly detach any previous instance before starting a new session
+      const prev = wakeRecognitionRef.current;
+      if (prev) {
+        try {
+          prev.onresult = null;
+          prev.onerror = null;
+          prev.onend = null;
+          prev.abort?.();
+        } catch {}
+        wakeRecognitionRef.current = null;
+      }
+
       try {
         const rec = new SpeechRecognition();
         rec.lang = voiceLangMap[language] || "tr-TR";
         rec.continuous = true;
         rec.interimResults = true;
+        rec.maxAlternatives = 3;
         wakeRecognitionRef.current = rec;
 
         rec.onstart = () => {
+          backoffMs = 350;
           if (!stopped) {
             setWakePhase(awaitingCommandRef.current ? "awaiting_command" : "listening");
           }
@@ -2044,36 +2044,34 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
 
         rec.onresult = (event: any) => {
           if (stopped) return;
-          if (typeof window !== "undefined" && window.speechSynthesis?.speaking) {
-            return;
-          }
+          if (Date.now() < ttsEchoIgnoreUntilRef.current) return;
 
           for (let i = event.resultIndex; i < event.results.length; i++) {
             const result = event.results[i];
-            const transcript = String(result[0]?.transcript || "").trim();
-            if (!transcript) continue;
+            let chosenTranscript = "";
+            let wakeHit = { triggered: false, command: "" };
 
-            // Voice approval shortcut if an app permission prompt is waiting
-            if (pendingPermissionRef.current && result.isFinal) {
-              const low = transcript.toLowerCase();
-              if (/\b(her zaman|daima|onayla|izin ver|evet|tamam|yes|always|allow)\b/i.test(low)) {
-                const mode = /\b(bir kez|sadece bu sefer|once)\b/i.test(low) ? "once" : "always";
-                resolvePermissionVoiceRef.current(mode);
-                continue;
-              }
-              if (/\b(reddet|hayır|iptal|deny|no|cancel)\b/i.test(low)) {
-                resolvePermissionVoiceRef.current("deny");
-                continue;
+            // Check top speech alternatives so phonetic "Hey CNR" variants match reliably
+            const altCount = Math.min(result.length || 1, 3);
+            for (let a = 0; a < altCount; a++) {
+              const candidate = String(result[a]?.transcript || "").trim();
+              if (!candidate) continue;
+              if (!chosenTranscript) chosenTranscript = candidate;
+              const hit = detectHeyCnrTrigger(candidate);
+              if (hit.triggered) {
+                chosenTranscript = candidate;
+                wakeHit = hit;
+                break;
               }
             }
 
+            if (!chosenTranscript) continue;
             const now = Date.now();
-            const wakeHit = detectHeyCnrTrigger(transcript);
 
             if (wakeHit.triggered) {
               bringAppToForegroundOnWake();
               if (wakeHit.command && result.isFinal) {
-                if (now - lastWakeCmdAtRef.current < 1500) continue;
+                if (now - lastWakeCmdAtRef.current < 1300) continue;
                 lastWakeCmdAtRef.current = now;
                 awaitingCommandRef.current = false;
                 if (awaitingTimeoutRef.current) {
@@ -2081,11 +2079,11 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
                 }
                 executeVoiceCommandRef.current(wakeHit.command);
               } else if (!wakeHit.command && !awaitingCommandRef.current) {
+                // Use acoustic chime only (no TTS) so the user's immediate command isn't clipped
                 awaitingCommandRef.current = true;
                 setWakePhase("awaiting_command");
                 setWakeStatusText(language === "tr" ? "Dinliyorum..." : "Listening...");
                 playWakeChime();
-                void speakImmediate(language === "tr" ? "Dinliyorum" : "Listening", language);
                 if (awaitingTimeoutRef.current) {
                   window.clearTimeout(awaitingTimeoutRef.current);
                 }
@@ -2093,18 +2091,24 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
                   awaitingCommandRef.current = false;
                   setWakePhase(wakeEnabledRef.current ? "listening" : "idle");
                 }, 8000);
+              } else if (awaitingCommandRef.current && wakeHit.command && !result.isFinal) {
+                setWakeStatusText(wakeHit.command);
               }
               continue;
             }
 
-            if (awaitingCommandRef.current && result.isFinal) {
-              if (now - lastWakeCmdAtRef.current < 1500) continue;
+            if (awaitingCommandRef.current) {
+              if (!result.isFinal) {
+                setWakeStatusText(chosenTranscript);
+                continue;
+              }
+              if (now - lastWakeCmdAtRef.current < 1300) continue;
               lastWakeCmdAtRef.current = now;
               awaitingCommandRef.current = false;
               if (awaitingTimeoutRef.current) {
                 window.clearTimeout(awaitingTimeoutRef.current);
               }
-              executeVoiceCommandRef.current(transcript);
+              executeVoiceCommandRef.current(chosenTranscript);
             }
           }
         };
@@ -2116,30 +2120,55 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
             setWakeEnabled(false);
             saveWakeEnabled(false);
             setWakePhase("idle");
-            setWakeStatusText("Mikrofon izni reddedildi. Tarayıcı ayarlarından izin verin.");
+            setWakeStatusText(
+              language === "tr"
+                ? "Mikrofon izni kapalı. Cihaz/tarayıcı ayarlarından mikrofon izni verin."
+                : "Microphone permission denied. Enable microphone in system settings."
+            );
+            return;
+          }
+          if (errCode === "audio-capture" || errCode === "network") {
+            backoffMs = Math.min(backoffMs * 2, 4000);
           }
         };
 
         rec.onend = () => {
-          if (!stopped && wakeEnabledRef.current) {
-            setTimeout(() => startListener(), 320);
+          if (wakeRecognitionRef.current === rec) {
+            wakeRecognitionRef.current = null;
+          }
+          if (!stopped && wakeEnabledRef.current && !pausedForManualMicRef.current) {
+            scheduleRestart(backoffMs);
           }
         };
 
         rec.start();
-      } catch {}
+      } catch {
+        backoffMs = Math.min(backoffMs * 2, 3000);
+        scheduleRestart(750);
+      }
     };
 
+    resumeWakeListenerRef.current = () => scheduleRestart(250);
     startListener();
 
     return () => {
       stopped = true;
+      resumeWakeListenerRef.current = () => {};
+      if (restartTimer) window.clearTimeout(restartTimer);
       if (awaitingTimeoutRef.current) {
         window.clearTimeout(awaitingTimeoutRef.current);
       }
-      try {
-        wakeRecognitionRef.current?.stop();
-      } catch {}
+      const active = wakeRecognitionRef.current;
+      if (active) {
+        try {
+          active.onresult = null;
+          active.onerror = null;
+          active.onend = null;
+          active.abort?.();
+          active.stop?.();
+        } catch {}
+        wakeRecognitionRef.current = null;
+      }
     };
   }, [wakeEnabled, language, user]);
 
@@ -3452,52 +3481,6 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
                 </motion.div>
               )}
 
-              {pendingPermission && (
-                <div
-                  className={`mb-2.5 p-3.5 rounded-2xl border backdrop-blur-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
-                    theme === "dark"
-                      ? "bg-[#121826]/95 border-amber-500/35 text-zinc-100"
-                      : "bg-amber-50/95 border-amber-300 text-slate-900"
-                  }`}
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="font-bold text-amber-400">
-                      Sistem İzni Gerekiyor · {pendingPermission.appLabel}
-                    </p>
-                    <p className={theme === "dark" ? "text-zinc-300" : "text-slate-700"}>
-                      &quot;{pendingPermission.actionLabel}&quot; işlemi ilk kez isteniyor. Onaylıyor musunuz?
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => void handleResolvePermission("always")}
-                      className="min-h-[38px] px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold whitespace-nowrap"
-                    >
-                      Her Zaman İzin Ver
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleResolvePermission("once")}
-                      className="min-h-[38px] px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold whitespace-nowrap"
-                    >
-                      Bir Kez İzin Ver
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleResolvePermission("deny")}
-                      className={`min-h-[38px] px-3 rounded-xl border font-semibold whitespace-nowrap ${
-                        theme === "dark"
-                          ? "border-white/[0.12] text-zinc-300 hover:bg-white/[0.06]"
-                          : "border-slate-300 text-slate-700 hover:bg-slate-200/70"
-                      }`}
-                    >
-                      Reddet
-                    </button>
-                  </div>
-                </div>
-              )}
-
               {(wakeEnabled || wakeStatusText || pendingBlockedUrl || activeTimer) && (
                 <div
                   className={`mb-2.5 px-3.5 py-2 rounded-2xl border backdrop-blur-xl flex flex-wrap items-center justify-between gap-2 text-xs ${
@@ -4715,6 +4698,8 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
         theme={theme}
         language={language}
         wakeEnabled={wakeEnabled}
+        wakePhase={wakePhase}
+        wakeStatusText={wakeStatusText}
         onToggleWake={handleToggleWake}
         alwaysOnBoot={alwaysOnBoot}
         onToggleAlwaysOnBoot={handleToggleAlwaysOnBoot}
@@ -4727,8 +4712,6 @@ const ChatApp: React.FC<ChatAppProps> = ({ user, setUser, language, setLanguage 
         bridgePlatform={bridgePlatform}
         discoveredApps={discoveredApps}
         onRefreshBridge={refreshBridgeAndApps}
-        appPermissions={appPermissions}
-        onUpdatePermissions={(next) => setAppPermissions(next)}
         backgroundTasks={backgroundTasks}
         onEnqueueBackgroundTask={handleEnqueueBackgroundTask}
         onClearBackgroundTasks={handleClearBackgroundTasks}

@@ -2203,7 +2203,8 @@ app.post("/api/device-intent", async (req, res) => {
           "One of: open_url, search_youtube, search_google, open_maps, open_app, focus_app, close_app, window_control, set_timer, media_control, volume_control, system_action, workspace_action, chat_fallback"
       },
       url: { type: Type.STRING, description: "Safe https:// URL when opening a website or search." },
-      appName: { type: Type.STRING, description: "Normalized app name or discovered desktop app name (e.g. youtube, spotify, discord, vscode, calculator, notepad, terminal, settings, whatsapp)" },
+      appName: { type: Type.STRING, description: "Normalized app name or discovered app name (e.g. youtube, spotify, whatsapp, instagram, tiktok, telegram, discord, netflix, trendyol, calculator, notepad, settings, camera)" },
+      androidPackage: { type: Type.STRING, description: "Known Android package ID when applicable (e.g. com.spotify.music, com.instagram.android)." },
       query: { type: Type.STRING, description: "Search query or topic if applicable." },
       timerSeconds: { type: Type.INTEGER, description: "Duration in seconds when action is set_timer." },
       mediaCommand: { type: Type.STRING, description: "play_pause, next, prev, stop" },
@@ -2212,7 +2213,7 @@ app.post("/api/device-intent", async (req, res) => {
       systemCommand: { type: Type.STRING, description: "lock_screen, screenshot" },
       workspaceCommand: { type: Type.STRING, description: "new_chat, dark_theme, light_theme, founder_studio, mute_voice" },
       spokenReply: { type: Type.STRING, description: "Short natural confirmation in user language (3-7 words)." },
-      requiresBridge: { type: Type.BOOLEAN, description: "True if OS app discovery/launch, window, volume, media, or system action is needed." }
+      requiresBridge: { type: Type.BOOLEAN, description: "True ONLY if OS desktop/Termux bridge action (close_app, volume, media, window, system) is strictly required." }
     },
     required: ["action", "spokenReply", "requiresBridge"]
   };
@@ -2226,11 +2227,11 @@ Yerel masaüstü/Android köprüsü bağlı mı: ${bridgeConnected ? "Evet" : "H
 
 Görevin: Kullanıcının sesli komutunu en doğru cihaz, uygulama, pencere veya tarayıcı eylemine çevirmek.
 Kurallar:
-- "YouTube'a gir / YouTube aç" -> action: "open_url", url: "https://www.youtube.com", appName: "youtube", requiresBridge: false
-- "YouTube'da X aç / ara / çal" -> action: "search_youtube", query: "X", url: "https://www.youtube.com/results?search_query=...", appName: "youtube", requiresBridge: false
+- "YouTube'a gir / YouTube aç" -> action: "open_url", url: "https://www.youtube.com", appName: "youtube", androidPackage: "com.google.android.youtube", requiresBridge: false
+- "YouTube'da X aç / ara / çal" -> action: "search_youtube", query: "X", url: "https://www.youtube.com/results?search_query=...", appName: "youtube", androidPackage: "com.google.android.youtube", requiresBridge: false
 - "Google'da X ara" -> action: "search_google", query: "X", url: "https://www.google.com/search?q=...", requiresBridge: false
-- "Haritalarda X / yol tarifi" -> action: "open_maps", query: "X", url: "https://www.google.com/maps/search/?api=1&query=...", requiresBridge: false
-- Yüklü bir uygulamayı açma (örn: Discord, Steam, VS Code, Photoshop, Hesap Makinesi, Not Defteri, Spotify, Terminal) -> action: "open_app", appName: "<uygulama adı>", requiresBridge: true
+- "Haritalarda X / yol tarifi" -> action: "open_maps", query: "X", url: "https://www.google.com/maps/search/?api=1&query=...", appName: "maps", androidPackage: "com.google.android.apps.maps", requiresBridge: false
+- HERHANGİ bir uygulamayı açma ("Spotify aç", "Instagram'a gir", "WhatsApp aç", "Discord aç", "TikTok aç", "Trendyol aç", "Kamera aç", "Ayarlar aç", "<Uygulama> aç") -> ASLA chat_fallback döndürme! Mutlaka action: "open_app", appName: "<uygulama adı>" (ve biliniyorsa url + androidPackage) döndür, requiresBridge: false.
 - Uygulamayı kapatma (örn: "Spotify'ı kapat", "Discord kapat") -> action: "close_app", appName: "<uygulama adı>", requiresBridge: true
 - Uygulamayı öne alma ("Spotify'a geç", "CNR'ı aç/öne al") -> action: "focus_app" veya window_control (focus_cnr), requiresBridge: true
 - Pencere kontrolü ("pencereyi küçült/büyüt/kapat") -> action: "window_control", windowCommand: "minimize"|"maximize"|"close"|"focus_cnr", requiresBridge: true
@@ -2239,7 +2240,7 @@ Kurallar:
 - Sistem eylemleri ("ekranı kilitle", "ekran görüntüsü al") -> action: "system_action", systemCommand: "lock_screen"|"screenshot", requiresBridge: true
 - "X dakika/saniye zamanlayıcı/alarm kur" -> action: "set_timer", timerSeconds: sayı
 - "Karanlık mod / açık mod / yeni sohbet / kod stüdyosu" -> action: "workspace_action"
-- Eğer cihaz/uygulama komutu değil normal sohbet sorusu ise -> action: "chat_fallback".
+- Yalnızca cihaz/uygulama komutu değil normal sohbet sorusu ise -> action: "chat_fallback".
 spokenReply her zaman kullanıcının dilinde kısa, doğal bir onay cümlesi olsun.`;
 
   for (const key of keys) {
@@ -2259,6 +2260,20 @@ spokenReply her zaman kullanıcının dilinde kısa, doğal bir onay cümlesi ol
       return res.json(parsed);
     } catch (err: any) {
       if (isKeyAuthOrQuotaError(err)) markKeyFailure(key, err);
+    }
+  }
+
+  const cleanCmd = command.trim();
+  const openMatch = cleanCmd.match(/^(.+?)\s+(?:uygulamasını|uygulamasını aç|aç|gir|başlat|çalıştır|open|launch)$/i);
+  if (openMatch && openMatch[1]) {
+    const appLabel = openMatch[1].replace(/['’]?(?:ya|ye|a|e|yı|yi|ı|i|yu|yü)$/i, "").trim();
+    if (appLabel) {
+      return res.json({
+        action: "open_app",
+        appName: appLabel,
+        spokenReply: language === "tr" ? `${appLabel} açılıyor.` : `Opening ${appLabel}.`,
+        requiresBridge: false,
+      });
     }
   }
 
@@ -2299,6 +2314,16 @@ const SAFE_APP_CATALOG = {
     youtube: { name: "YouTube", cmd: "cmd", args: ["/c", "start", "", "https://www.youtube.com"], proc: "chrome.exe" },
     spotify: { name: "Spotify", cmd: "cmd", args: ["/c", "start", "", "spotify:"], proc: "Spotify.exe" },
     whatsapp: { name: "WhatsApp", cmd: "cmd", args: ["/c", "start", "", "whatsapp:"], proc: "WhatsApp.exe" },
+    discord: { name: "Discord", cmd: "cmd", args: ["/c", "start", "", "discord:"], proc: "Discord.exe" },
+    telegram: { name: "Telegram", cmd: "cmd", args: ["/c", "start", "", "tg:"], proc: "Telegram.exe" },
+    instagram: { name: "Instagram", cmd: "cmd", args: ["/c", "start", "", "https://www.instagram.com"], proc: "chrome.exe" },
+    tiktok: { name: "TikTok", cmd: "cmd", args: ["/c", "start", "", "https://www.tiktok.com"], proc: "chrome.exe" },
+    netflix: { name: "Netflix", cmd: "cmd", args: ["/c", "start", "", "https://www.netflix.com"], proc: "chrome.exe" },
+    twitch: { name: "Twitch", cmd: "cmd", args: ["/c", "start", "", "https://www.twitch.tv"], proc: "chrome.exe" },
+    steam: { name: "Steam", cmd: "cmd", args: ["/c", "start", "", "steam://open/main"], proc: "steam.exe" },
+    gmail: { name: "Gmail", cmd: "cmd", args: ["/c", "start", "", "https://mail.google.com"], proc: "chrome.exe" },
+    maps: { name: "Google Haritalar", cmd: "cmd", args: ["/c", "start", "", "https://www.google.com/maps"], proc: "chrome.exe" },
+    trendyol: { name: "Trendyol", cmd: "cmd", args: ["/c", "start", "", "https://www.trendyol.com"], proc: "chrome.exe" },
     calculator: { name: "Hesap Makinesi", cmd: "calc.exe", args: [], proc: "CalculatorApp.exe" },
     notepad: { name: "Not Defteri", cmd: "notepad.exe", args: [], proc: "notepad.exe" },
     terminal: { name: "Terminal", cmd: "cmd", args: ["/c", "start", "cmd"], proc: "WindowsTerminal.exe" },
@@ -2311,6 +2336,16 @@ const SAFE_APP_CATALOG = {
     youtube: { name: "YouTube", cmd: "open", args: ["https://www.youtube.com"], proc: "Google Chrome" },
     spotify: { name: "Spotify", cmd: "open", args: ["-a", "Spotify"], proc: "Spotify" },
     whatsapp: { name: "WhatsApp", cmd: "open", args: ["-a", "WhatsApp"], proc: "WhatsApp" },
+    discord: { name: "Discord", cmd: "open", args: ["-a", "Discord"], proc: "Discord" },
+    telegram: { name: "Telegram", cmd: "open", args: ["-a", "Telegram"], proc: "Telegram" },
+    instagram: { name: "Instagram", cmd: "open", args: ["https://www.instagram.com"], proc: "Safari" },
+    tiktok: { name: "TikTok", cmd: "open", args: ["https://www.tiktok.com"], proc: "Safari" },
+    netflix: { name: "Netflix", cmd: "open", args: ["https://www.netflix.com"], proc: "Safari" },
+    twitch: { name: "Twitch", cmd: "open", args: ["https://www.twitch.tv"], proc: "Safari" },
+    steam: { name: "Steam", cmd: "open", args: ["-a", "Steam"], proc: "Steam" },
+    gmail: { name: "Gmail", cmd: "open", args: ["https://mail.google.com"], proc: "Safari" },
+    maps: { name: "Google Haritalar", cmd: "open", args: ["https://www.google.com/maps"], proc: "Safari" },
+    trendyol: { name: "Trendyol", cmd: "open", args: ["https://www.trendyol.com"], proc: "Safari" },
     calculator: { name: "Calculator", cmd: "open", args: ["-a", "Calculator"], proc: "Calculator" },
     notepad: { name: "Notes", cmd: "open", args: ["-a", "Notes"], proc: "Notes" },
     terminal: { name: "Terminal", cmd: "open", args: ["-a", "Terminal"], proc: "Terminal" },
@@ -2323,6 +2358,16 @@ const SAFE_APP_CATALOG = {
     youtube: { name: "YouTube", cmd: "xdg-open", args: ["https://www.youtube.com"], proc: "chrome" },
     spotify: { name: "Spotify", cmd: "xdg-open", args: ["https://open.spotify.com"], proc: "spotify" },
     whatsapp: { name: "WhatsApp", cmd: "xdg-open", args: ["https://web.whatsapp.com"], proc: "chrome" },
+    discord: { name: "Discord", cmd: "xdg-open", args: ["https://discord.com/app"], proc: "discord" },
+    telegram: { name: "Telegram", cmd: "xdg-open", args: ["https://web.telegram.org"], proc: "telegram-desktop" },
+    instagram: { name: "Instagram", cmd: "xdg-open", args: ["https://www.instagram.com"], proc: "chrome" },
+    tiktok: { name: "TikTok", cmd: "xdg-open", args: ["https://www.tiktok.com"], proc: "chrome" },
+    netflix: { name: "Netflix", cmd: "xdg-open", args: ["https://www.netflix.com"], proc: "chrome" },
+    twitch: { name: "Twitch", cmd: "xdg-open", args: ["https://www.twitch.tv"], proc: "chrome" },
+    steam: { name: "Steam", cmd: "xdg-open", args: ["steam://open/main"], proc: "steam" },
+    gmail: { name: "Gmail", cmd: "xdg-open", args: ["https://mail.google.com"], proc: "chrome" },
+    maps: { name: "Google Haritalar", cmd: "xdg-open", args: ["https://www.google.com/maps"], proc: "chrome" },
+    trendyol: { name: "Trendyol", cmd: "xdg-open", args: ["https://www.trendyol.com"], proc: "chrome" },
     calculator: { name: "Hesap Makinesi", cmd: "gnome-calculator", args: [], proc: "gnome-calculator" },
     notepad: { name: "Metin Düzenleyici", cmd: "gedit", args: [], proc: "gedit" },
     terminal: { name: "Terminal", cmd: "x-terminal-emulator", args: [], proc: "gnome-terminal" },
@@ -2655,9 +2700,18 @@ const server = http.createServer((req, res) => {
         }
         if (action === "open_app" || action === "focus_app") {
           const entry = findAppEntry(payload.appId || payload.appName || "");
-          const ok = launchAppEntry(entry);
-          res.writeHead(ok ? 200 : 404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ ok, matchedApp: entry ? entry.name : null }));
+          if (entry) {
+            const ok = launchAppEntry(entry);
+            res.writeHead(ok ? 200 : 404, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ ok, matchedApp: entry.name }));
+          }
+          if (payload.url && isSafeHttpsUrl(String(payload.url))) {
+            const ok = openUrlNative(String(payload.url));
+            res.writeHead(ok ? 200 : 400, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ ok, matchedApp: payload.appName || null }));
+          }
+          res.writeHead(404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok: false, matchedApp: null }));
         }
         if (action === "close_app") {
           const entry = findAppEntry(payload.appId || payload.appName || "");
@@ -2783,7 +2837,7 @@ fi
   return res.send(sh);
 });
 
-// Downloadable Android / Termux Companion Bridge Script (127.0.0.1:47291)
+// Downloadable Android / Termux Companion Bridge Script v3 (127.0.0.1:47291)
 app.get("/api/device-bridge/android-companion", (req, res) => {
   const rawToken = typeof req.query.token === "string" ? req.query.token.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64) : "";
   const origin = typeof req.query.origin === "string" && /^https?:\/\/[a-zA-Z0-9.:-]+$/i.test(req.query.origin)
@@ -2792,7 +2846,7 @@ app.get("/api/device-bridge/android-companion", (req, res) => {
   const cnrUrl = origin !== "*" ? origin : "https://chat-cnr.vercel.app";
 
   const androidScript = `#!/usr/bin/env node
-// CNR Android / Termux Arka Plan Koprusu (pkg install nodejs termux-api)
+// CNR Android / Termux Arka Plan Koprusu v3 (pkg install nodejs termux-api)
 // Kullanim: termux-wake-lock && node cnr-android-bridge.mjs
 
 import http from "node:http";
@@ -2806,16 +2860,73 @@ const CNR_APP_URL = ${JSON.stringify(cnrUrl)};
 
 const ANDROID_PACKAGES = [
   { id: "youtube", name: "YouTube", pkg: "com.google.android.youtube" },
+  { id: "ytmusic", name: "YouTube Music", pkg: "com.google.android.apps.youtube.music" },
   { id: "spotify", name: "Spotify", pkg: "com.spotify.music" },
+  { id: "netflix", name: "Netflix", pkg: "com.netflix.mediaclient" },
+  { id: "twitch", name: "Twitch", pkg: "tv.twitch.android.app" },
+  { id: "disney", name: "Disney+", pkg: "com.disney.disneyplus" },
   { id: "whatsapp", name: "WhatsApp", pkg: "com.whatsapp" },
   { id: "instagram", name: "Instagram", pkg: "com.instagram.android" },
+  { id: "tiktok", name: "TikTok", pkg: "com.zhiliaoapp.musically" },
+  { id: "telegram", name: "Telegram", pkg: "org.telegram.messenger" },
+  { id: "discord", name: "Discord", pkg: "com.discord" },
+  { id: "x", name: "X (Twitter)", pkg: "com.twitter.android" },
+  { id: "facebook", name: "Facebook", pkg: "com.facebook.katana" },
+  { id: "snapchat", name: "Snapchat", pkg: "com.snapchat.android" },
   { id: "maps", name: "Google Haritalar", pkg: "com.google.android.apps.maps" },
   { id: "gmail", name: "Gmail", pkg: "com.google.android.gm" },
   { id: "chrome", name: "Chrome", pkg: "com.android.chrome" },
+  { id: "drive", name: "Google Drive", pkg: "com.google.android.apps.docs" },
+  { id: "translate", name: "Google Çeviri", pkg: "com.google.android.apps.translate" },
+  { id: "trendyol", name: "Trendyol", pkg: "trendyol.com" },
+  { id: "hepsiburada", name: "Hepsiburada", pkg: "com.pozitron.hepsiburada" },
+  { id: "getir", name: "Getir", pkg: "com.getir" },
+  { id: "yemeksepeti", name: "Yemeksepeti", pkg: "com.inovel.app.yemeksepeti" },
+  { id: "edevlet", name: "e-Devlet", pkg: "tr.gov.turkiye.edevlet.kapisi" },
+  { id: "playstore", name: "Play Store", pkg: "com.android.vending" },
+  { id: "calculator", name: "Hesap Makinesi", pkg: "com.google.android.calculator" },
+  { id: "clock", name: "Saat / Alarm", intent: "android.intent.action.SHOW_ALARMS" },
   { id: "settings", name: "Ayarlar", intent: "android.settings.SETTINGS" },
   { id: "camera", name: "Kamera", intent: "android.media.action.IMAGE_CAPTURE" },
+  { id: "photos", name: "Fotoğraflar", pkg: "com.google.android.apps.photos" },
   { id: "cnr", name: "CNR", url: CNR_APP_URL },
 ];
+
+let dynamicApps = [...ANDROID_PACKAGES];
+
+function refreshInstalledAndroidPackages() {
+  return new Promise((resolve) => {
+    execFile("pm", ["list", "packages", "-3"], { timeout: 2500 }, (err, stdout) => {
+      if (err || !stdout) return resolve(dynamicApps);
+      const seen = new Set(ANDROID_PACKAGES.map((a) => a.pkg || a.id));
+      const extras = [];
+      for (const line of String(stdout).split(/\\r?\\n/)) {
+        const pkg = line.replace(/^package:/, "").trim();
+        if (!pkg || seen.has(pkg)) continue;
+        seen.add(pkg);
+        const shortName = pkg.split(".").filter(Boolean).pop() || pkg;
+        extras.push({ id: pkg.toLowerCase(), name: shortName, pkg });
+      }
+      dynamicApps = [...ANDROID_PACKAGES, ...extras.slice(0, 120)];
+      resolve(dynamicApps);
+    });
+  });
+}
+
+void refreshInstalledAndroidPackages();
+
+function findAndroidApp(query) {
+  const q = String(query || "")
+    .toLowerCase()
+    .replace(/['’]?(?:u|ü|ı|i|yi|yı|yu|yü|a|e|ya|ye)?$/i, "")
+    .trim();
+  if (!q) return null;
+  return (
+    dynamicApps.find((a) => a.id === q || a.pkg?.toLowerCase() === q || a.name.toLowerCase() === q) ||
+    dynamicApps.find((a) => a.id.includes(q) || a.name.toLowerCase().includes(q) || (a.pkg && a.pkg.toLowerCase().includes(q))) ||
+    null
+  );
+}
 
 const server = http.createServer((req, res) => {
   const reqOrigin = req.headers.origin || "";
@@ -2833,12 +2944,15 @@ const server = http.createServer((req, res) => {
 
   if (req.method === "GET" && req.url === "/ping") {
     res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify({ ok: true, platform: "android-termux", bridge: "cnr-android-v2", appCount: ANDROID_PACKAGES.length }));
+    return res.end(JSON.stringify({ ok: true, platform: "android-termux", bridge: "cnr-android-v3", appCount: dynamicApps.length }));
   }
 
   if (req.method === "GET" && req.url === "/apps") {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify({ ok: true, platform: "android-termux", apps: ANDROID_PACKAGES.map((a) => ({ id: a.id, name: a.name, launchType: "android" })) }));
+    void refreshInstalledAndroidPackages().then((apps) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, platform: "android-termux", apps: apps.map((a) => ({ id: a.id, name: a.name, launchType: "android" })) }));
+    });
+    return;
   }
 
   if (req.method === "POST" && req.url === "/execute") {
@@ -2854,14 +2968,20 @@ const server = http.createServer((req, res) => {
           return res.end(JSON.stringify({ ok: true }));
         }
         if (act === "open_app" || act === "focus_app") {
-          const q = String(p.appId || p.appName || "").toLowerCase();
-          const entry = ANDROID_PACKAGES.find((a) => a.id === q || a.name.toLowerCase().includes(q));
-          if (!entry) { res.writeHead(404); return res.end(JSON.stringify({ ok: false })); }
-          if (entry.url) execFile("termux-open-url", [entry.url]);
-          else if (entry.intent) execFile("am", ["start", "-a", entry.intent]);
-          else if (entry.pkg) execFile("monkey", ["-p", entry.pkg, "-c", "android.intent.category.LAUNCHER", "1"]);
-          res.writeHead(200, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ ok: true, matchedApp: entry.name }));
+          const entry = findAndroidApp(p.appId || p.appName || "");
+          if (entry) {
+            if (entry.url) execFile("termux-open-url", [entry.url]);
+            else if (entry.intent) execFile("am", ["start", "-a", entry.intent]);
+            else if (entry.pkg) execFile("monkey", ["-p", entry.pkg, "-c", "android.intent.category.LAUNCHER", "1"]);
+            res.writeHead(200, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ ok: true, matchedApp: entry.name }));
+          }
+          if (/^https?:\\/\\//i.test(String(p.url || ""))) {
+            execFile("termux-open-url", [String(p.url)]);
+            res.writeHead(200, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ ok: true, matchedApp: p.appName || null }));
+          }
+          res.writeHead(404); return res.end(JSON.stringify({ ok: false }));
         }
         if (act === "volume_control") {
           const dir = String(p.volumeCommand || "up");
@@ -2886,7 +3006,7 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(\`[CNR Android Koprusu] http://\${HOST}:\${PORT} hazir.\`);
+  console.log(\`[CNR Android Koprusu v3] http://\${HOST}:\${PORT} hazir.\`);
 });
 `;
   res.setHeader("Content-Type", "application/javascript; charset=utf-8");

@@ -19,18 +19,17 @@ import {
   Cpu,
   Search,
   Trash2,
-  Lock,
-  Unlock,
+  ExternalLink,
 } from "lucide-react";
 import {
-  AppPermissionRule,
   BRIDGE_URL,
   DiscoveredAppEntry,
+  UNIVERSAL_APP_CATALOG,
   getOrCreateBridgeToken,
+  isAndroidDevice,
+  openAndroidSystemAppSettings,
   pingLocalBridge,
   regenerateBridgeToken,
-  removeAppPermissionRule,
-  saveAppPermissionRule,
 } from "../services/deviceControlService";
 import {
   BackgroundTaskRecord,
@@ -45,6 +44,8 @@ interface DeviceControlModalProps {
   theme: "light" | "dark";
   language?: string;
   wakeEnabled: boolean;
+  wakePhase: "idle" | "listening" | "awaiting_command" | "executing";
+  wakeStatusText: string | null;
   onToggleWake: (next: boolean) => void;
   alwaysOnBoot: boolean;
   onToggleAlwaysOnBoot: (next: boolean) => void;
@@ -55,30 +56,14 @@ interface DeviceControlModalProps {
   bridgePlatform?: string;
   discoveredApps: DiscoveredAppEntry[];
   onRefreshBridge: () => Promise<void>;
-  appPermissions: Record<string, AppPermissionRule>;
-  onUpdatePermissions: (next: Record<string, AppPermissionRule>) => void;
   backgroundTasks: BackgroundTaskRecord[];
   onEnqueueBackgroundTask: (prompt: string) => Promise<void>;
   onClearBackgroundTasks: () => void;
   onRunCommand: (command: string) => void;
-  onShowInstallGuide?: () => void;
 }
 
 type ModalTab = "voice" | "apps" | "background" | "bridge";
-
-const BUILTIN_APP_ENTRIES: Array<{ key: string; label: string; command: string; typeLabel: string }> = [
-  { key: "app:youtube", label: "YouTube", command: "YouTube'a gir", typeLabel: "Web / Android" },
-  { key: "app:spotify", label: "Spotify", command: "Spotify aç", typeLabel: "Uygulama / Web" },
-  { key: "app:whatsapp", label: "WhatsApp", command: "WhatsApp aç", typeLabel: "Uygulama / Web" },
-  { key: "app:maps", label: "Google Haritalar", command: "Haritalarda İstanbul aç", typeLabel: "Web / Android" },
-  { key: "app:instagram", label: "Instagram", command: "Instagram aç", typeLabel: "Web / Android" },
-  { key: "app:calculator", label: "Hesap Makinesi", command: "Hesap makinesini aç", typeLabel: "Masaüstü" },
-  { key: "app:notepad", label: "Not Defteri", command: "Not defterini aç", typeLabel: "Masaüstü" },
-  { key: "app:terminal", label: "Terminal", command: "Terminali aç", typeLabel: "Masaüstü" },
-  { key: "system:audio", label: "Sistem Sesi", command: "Sesi aç", typeLabel: "Sistem Kontrolü" },
-  { key: "system:media", label: "Medya Oynatma", command: "Müziği durdur", typeLabel: "Sistem Kontrolü" },
-  { key: "system:window", label: "Pencere Yönetimi", command: "Pencereyi küçült", typeLabel: "Sistem Kontrolü" },
-];
+type AppCategoryFilter = "all" | "media" | "social" | "productivity" | "shopping" | "system";
 
 export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
   isOpen,
@@ -86,6 +71,8 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
   theme,
   language = "tr",
   wakeEnabled,
+  wakePhase,
+  wakeStatusText,
   onToggleWake,
   alwaysOnBoot,
   onToggleAlwaysOnBoot,
@@ -96,13 +83,10 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
   bridgePlatform,
   discoveredApps,
   onRefreshBridge,
-  appPermissions,
-  onUpdatePermissions,
   backgroundTasks,
   onEnqueueBackgroundTask,
   onClearBackgroundTasks,
   onRunCommand,
-  onShowInstallGuide,
 }) => {
   const isDark = theme === "dark";
   const [activeTab, setActiveTab] = useState<ModalTab>("voice");
@@ -112,14 +96,17 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
   const [notifPermission, setNotifPermission] = useState<string>("default");
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [appSearch, setAppSearch] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState<AppCategoryFilter>("all");
   const [newBgPrompt, setNewBgPrompt] = useState("");
   const [isQueueingTask, setIsQueueingTask] = useState(false);
+  const [settingsHint, setSettingsHint] = useState<string | null>(null);
 
   const checkPermissions = async () => {
     try {
       if (navigator.permissions && navigator.permissions.query) {
         const mic = await navigator.permissions.query({ name: "microphone" as PermissionName });
         setMicPermission(mic.state);
+        mic.onchange = () => setMicPermission(mic.state);
       }
     } catch {}
     if ("Notification" in window) {
@@ -134,12 +121,30 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
       setMicPermission("granted");
     } catch {
       setMicPermission("denied");
+      setSettingsHint(
+        isAndroidDevice()
+          ? "Tarayıcı veya Android Ayarlar > Uygulamalar > CNR > İzinler bölümünden Mikrofonu açın."
+          : "Adres çubuğunun solundaki site ayarları simgesinden Mikrofon iznini 'İzin Ver' yapın."
+      );
     }
   };
 
   const handleRequestNotifications = async () => {
     const granted = await notificationService.requestPermission();
     setNotifPermission(granted ? "granted" : "denied");
+  };
+
+  const handleOpenSystemSettings = () => {
+    if (isAndroidDevice()) {
+      const opened = openAndroidSystemAppSettings("com.cnr.app");
+      if (!opened) {
+        setSettingsHint("Android Ayarlar > Uygulamalar > CNR (veya Chrome) > İzinler yolunu izleyin.");
+      }
+      return;
+    }
+    setSettingsHint(
+      "Tarayıcıda izinleri yönetmek için adres çubuğunun solundaki simgeye tıklayın → Mikrofon, Bildirimler ve Pop-up/Yönlendirmeler için 'İzin Ver' seçin."
+    );
   };
 
   const handleTestBridge = async () => {
@@ -151,8 +156,8 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    checkPermissions();
-    handleTestBridge();
+    void checkPermissions();
+    void handleTestBridge();
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -173,39 +178,67 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
   };
 
   const quickExamples = [
-    "YouTube'a gir",
-    "YouTube'da Lo-Fi müzik aç",
+    "YouTube aç",
+    "Spotify aç",
+    "WhatsApp aç",
+    "Instagram aç",
     "Haritalarda İstanbul aç",
+    "Trendyol aç",
+    "Discord aç",
     "1 dakikalık zamanlayıcı kur",
-    "Hesap makinesini aç",
-    "Sesi kapat",
   ];
 
-  // Merge discovered apps from bridge + built-in controls cleanly
+  // Combine Universal 50+ Catalog + Bridge-discovered apps
   const mergedAppRows = (() => {
-    const rows = [...BUILTIN_APP_ENTRIES];
-    const existingKeys = new Set(rows.map((r) => r.key));
+    const rows: Array<{ id: string; label: string; category: string; command: string; targetLabel: string }> =
+      UNIVERSAL_APP_CATALOG.map((item) => ({
+        id: item.id,
+        label: item.label,
+        category: item.category,
+        command: `${item.label} aç`,
+        targetLabel: item.androidPackage
+          ? "Android / Web"
+          : item.desktopBridgePreferred
+            ? "Masaüstü"
+            : "Web",
+      }));
+
+    const seenIds = new Set(rows.map((r) => r.id));
     for (const d of discoveredApps) {
-      const k = `app:${d.id}`;
-      if (!existingKeys.has(k)) {
-        existingKeys.add(k);
+      if (!seenIds.has(d.id)) {
+        seenIds.add(d.id);
         rows.push({
-          key: k,
+          id: d.id,
           label: d.name,
+          category: "system",
           command: `${d.name} aç`,
-          typeLabel: d.launchType === "android" ? "Android" : "Yüklü Uygulama",
+          targetLabel: d.launchType === "android" ? "Android Yüklü" : "Bilgisayarda Yüklü",
         });
       }
     }
+
     const q = appSearch.trim().toLowerCase();
-    return q ? rows.filter((r) => r.label.toLowerCase().includes(q) || r.typeLabel.toLowerCase().includes(q)) : rows;
+    return rows.filter((r) => {
+      if (categoryFilter !== "all" && r.category !== categoryFilter) return false;
+      if (!q) return true;
+      return r.label.toLowerCase().includes(q) || r.targetLabel.toLowerCase().includes(q);
+    });
   })();
 
   const tabs: Array<{ id: ModalTab; label: string; icon: React.ReactNode }> = [
-    { id: "voice", label: "Ses & Hey CNR", icon: <Mic size={14} /> },
-    { id: "apps", label: "Uygulamalar", icon: <Layers size={14} /> },
+    { id: "voice", label: "Hey CNR", icon: <Mic size={14} /> },
+    { id: "apps", label: "Tüm Uygulamalar", icon: <Layers size={14} /> },
     { id: "background", label: "Arka Plan", icon: <Cpu size={14} /> },
     { id: "bridge", label: "Köprü", icon: <Laptop size={14} /> },
+  ];
+
+  const categories: Array<{ id: AppCategoryFilter; label: string }> = [
+    { id: "all", label: "Tümü" },
+    { id: "media", label: "Medya" },
+    { id: "social", label: "Sosyal" },
+    { id: "productivity", label: "Üretkenlik" },
+    { id: "shopping", label: "Alışveriş" },
+    { id: "system", label: "Sistem" },
   ];
 
   return (
@@ -225,13 +258,16 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-bold tracking-tight truncate">
-                Hey CNR · Cihaz ve Arka Plan Kontrolü
+                Hey CNR · Cihaz ve Uygulama Kontrolü
               </h2>
               <p className={`text-xs truncate tabular-nums ${isDark ? "text-zinc-400" : "text-slate-500"}`}>
-                {wakeEnabled ? "Sesli tetikleme aktif" : "Sesli tetikleme beklemede"}
+                {wakeEnabled
+                  ? wakePhase === "awaiting_command"
+                    ? "Komut bekleniyor"
+                    : "Sürekli dinleme aktif"
+                  : "Sesli dinleme kapalı"}
                 {" · "}
-                {bridgeConnected ? `Köprü bağlı (${bridgePlatform || "Yerel"})` : "Tarayıcı modu"}
-                {discoveredApps.length > 0 ? ` · ${discoveredApps.length} uygulama` : ""}
+                {bridgeConnected ? `Köprü bağlı (${bridgePlatform || "Yerel"})` : `${UNIVERSAL_APP_CATALOG.length}+ uygulama hazır`}
               </p>
             </div>
           </div>
@@ -279,13 +315,18 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
                   <div className={`p-2 rounded-xl mt-0.5 shrink-0 ${wakeEnabled ? "bg-emerald-500/15 text-emerald-500" : isDark ? "bg-white/[0.05] text-zinc-400" : "bg-slate-200 text-slate-500"}`}>
                     {wakeEnabled ? <Mic size={18} /> : <MicOff size={18} />}
                   </div>
-                  <div>
+                  <div className="space-y-0.5">
                     <p className="text-sm font-semibold">
                       &quot;Hey CNR&quot; Sürekli Sesli Erişim
                     </p>
-                    <p className={`text-xs mt-0.5 leading-relaxed ${isDark ? "text-zinc-400" : "text-slate-600"}`}>
-                      Mikrofon her zaman hazır bekler. &quot;Hey CNR&quot; dediğinizde pencere öne getirilir ve komutunuz anında uygulanır.
+                    <p className={`text-xs leading-relaxed ${isDark ? "text-zinc-400" : "text-slate-600"}`}>
+                      &quot;Hey CNR YouTube aç&quot;, &quot;Hey CNR Spotify aç&quot;, &quot;Hey CNR Instagram aç&quot; dediğinizde ek onay sormadan anında uygular.
                     </p>
+                    {wakeStatusText && (
+                      <p className="text-xs font-medium text-blue-400 pt-0.5">
+                        Son durum: {wakeStatusText}
+                      </p>
+                    )}
                   </div>
                 </div>
                 <button
@@ -306,7 +347,7 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
                 <div>
                   <p className="text-sm font-semibold">Açılışta Mikrofonu Otomatik Başlat</p>
                   <p className={`text-xs mt-0.5 ${isDark ? "text-zinc-400" : "text-slate-600"}`}>
-                    CNR açıldığında tekrar dokunmanıza gerek kalmadan &quot;Hey CNR&quot; dinlemesi otomatik başlar.
+                    CNR açıldığında &quot;Hey CNR&quot; sesli dinlemesi otomatik olarak hazır olur.
                   </p>
                 </div>
                 <button
@@ -324,75 +365,95 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
                 </button>
               </div>
 
-              {/* Permissions + Quick Test */}
-              <div className="grid sm:grid-cols-2 gap-3">
-                <div className={`p-4 rounded-2xl border space-y-3 ${isDark ? "bg-white/[0.03] border-white/[0.08]" : "bg-slate-50/80 border-slate-200"}`}>
+              {/* Android / OS System Permissions Info Card (No in-app nagging locks) */}
+              <div className={`p-4 rounded-2xl border space-y-3 ${isDark ? "bg-white/[0.03] border-white/[0.08]" : "bg-slate-50/80 border-slate-200"}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-semibold">
                     <ShieldCheck size={15} className="text-blue-500" />
-                    <span>Donanım ve Tarayıcı İzinleri</span>
+                    <span>Cihaz Sistem İzinleri (Android / Tarayıcı Ayarları)</span>
                   </div>
-                  <div className="space-y-2.5 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className={isDark ? "text-zinc-400" : "text-slate-600"}>Mikrofon Erişimi</span>
-                      {micPermission === "granted" ? (
-                        <span className="text-emerald-500 font-semibold">İzin Verildi</span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={handleRequestMic}
-                          className="px-2.5 py-1 rounded-lg bg-blue-600 text-white text-[11px] font-semibold"
-                        >
-                          İzin Ver
-                        </button>
-                      )}
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className={isDark ? "text-zinc-400" : "text-slate-600"}>Arka Plan Bildirimi</span>
-                      {notifPermission === "granted" ? (
-                        <span className="text-emerald-500 font-semibold">Aktif</span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={handleRequestNotifications}
-                          className="px-2.5 py-1 rounded-lg bg-blue-600 text-white text-[11px] font-semibold"
-                        >
-                          Bildirimi Aç
-                        </button>
-                      )}
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className={isDark ? "text-zinc-400" : "text-slate-600"}>Sesli Geri Bildirim</span>
-                      <span className="text-emerald-500 font-semibold flex items-center gap-1">
-                        <Volume2 size={12} /> Hazır
-                      </span>
-                    </div>
+                  <button
+                    type="button"
+                    onClick={handleOpenSystemSettings}
+                    className={`min-h-[36px] px-3 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 ${isDark ? "border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.08]" : "border-slate-200 bg-white hover:bg-slate-100"}`}
+                  >
+                    <ExternalLink size={12} />
+                    <span>Sistem İzinlerini Aç</span>
+                  </button>
+                </div>
+
+                <p className={`text-xs leading-relaxed ${isDark ? "text-zinc-400" : "text-slate-600"}`}>
+                  Uygulama içi ek engel bulunmaz; tüm izinler doğrudan Android (<span className="font-medium">Ayarlar → Uygulamalar → CNR → İzinler</span>) veya tarayıcı site izinleri üzerinden yönetilir.
+                </p>
+
+                <div className="space-y-2.5 text-xs pt-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={isDark ? "text-zinc-300" : "text-slate-700"}>Mikrofon (Hey CNR)</span>
+                    {micPermission === "granted" ? (
+                      <span className="text-emerald-500 font-semibold">Sistemden İzinli</span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleRequestMic}
+                        className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold"
+                      >
+                        {micPermission === "denied" ? "Sistemde Engelli · Kontrol Et" : "Sistem İznini Aç"}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={isDark ? "text-zinc-300" : "text-slate-700"}>Bildirimler (Arka Plan &amp; Sayaç)</span>
+                    {notifPermission === "granted" ? (
+                      <span className="text-emerald-500 font-semibold">Sistemden İzinli</span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleRequestNotifications}
+                        className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold"
+                      >
+                        Bildirim İznini Aç
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={isDark ? "text-zinc-300" : "text-slate-700"}>Sesli Yanıt</span>
+                    <span className="text-emerald-500 font-semibold flex items-center gap-1">
+                      <Volume2 size={12} /> Hazır
+                    </span>
                   </div>
                 </div>
 
-                <div className={`p-4 rounded-2xl border space-y-2.5 ${isDark ? "bg-white/[0.03] border-white/[0.08]" : "bg-slate-50/80 border-slate-200"}`}>
-                  <div className="flex items-center gap-2 text-xs font-semibold">
-                    <Play size={15} className="text-blue-500" />
-                    <span>Hızlı Komut Çalıştır</span>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {quickExamples.map((example) => (
-                      <button
-                        key={example}
-                        type="button"
-                        onClick={() => {
-                          onRunCommand(example);
-                          onClose();
-                        }}
-                        className={`min-h-[36px] px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition-colors whitespace-nowrap ${
-                          isDark
-                            ? "bg-white/[0.04] border-white/[0.08] hover:border-blue-500/40 text-zinc-200"
-                            : "bg-white border-slate-200 hover:border-blue-400 text-slate-700"
-                        }`}
-                      >
-                        {example}
-                      </button>
-                    ))}
-                  </div>
+                {settingsHint && (
+                  <p className={`text-[11px] p-2.5 rounded-xl border ${isDark ? "bg-amber-500/10 border-amber-500/25 text-amber-300" : "bg-amber-50 border-amber-200 text-amber-900"}`}>
+                    {settingsHint}
+                  </p>
+                )}
+              </div>
+
+              {/* Quick Voice/App Commands */}
+              <div className={`p-4 rounded-2xl border space-y-2.5 ${isDark ? "bg-white/[0.03] border-white/[0.08]" : "bg-slate-50/80 border-slate-200"}`}>
+                <div className="flex items-center gap-2 text-xs font-semibold">
+                  <Play size={15} className="text-blue-500" />
+                  <span>Anında Uygulama ve Komut Testi</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {quickExamples.map((example) => (
+                    <button
+                      key={example}
+                      type="button"
+                      onClick={() => {
+                        onRunCommand(example);
+                        onClose();
+                      }}
+                      className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        isDark
+                          ? "bg-white/[0.04] border-white/[0.08] hover:border-blue-500/40 text-zinc-200"
+                          : "bg-white border-slate-200 hover:border-blue-400 text-slate-700"
+                      }`}
+                    >
+                      {example}
+                    </button>
+                  ))}
                 </div>
               </div>
             </>
@@ -400,9 +461,9 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
 
           {activeTab === "apps" && (
             <div className="space-y-3">
-              <div className={`p-3 rounded-xl border text-xs leading-relaxed ${isDark ? "bg-blue-500/8 border-blue-500/20 text-zinc-300" : "bg-blue-50/80 border-blue-200 text-slate-700"}`}>
-                Bir uygulama ilk kez çalıştırıldığında sizden sistem izni istenir. &quot;Her Zaman İzinli&quot; olarak işaretlediğiniz uygulamalar sonraki komutlarda onay sormadan doğrudan açılır.
-              </div>
+              <p className={`text-xs leading-relaxed ${isDark ? "text-zinc-400" : "text-slate-600"}`}>
+                Tıpkı YouTube gibi tüm uygulamalar Android derin bağlantısı (<span className="font-mono">intent://</span>), web bağlantısı veya yerel köprü üzerinden ek onay beklemeden açılır.
+              </p>
 
               <div className={`flex items-center gap-2 px-3 min-h-[44px] rounded-xl border ${isDark ? "bg-white/[0.04] border-white/[0.09]" : "bg-white border-slate-200"}`}>
                 <Search size={15} className="opacity-55 shrink-0" />
@@ -410,60 +471,68 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
                   type="text"
                   value={appSearch}
                   onChange={(e) => setAppSearch(e.target.value)}
-                  placeholder="Yüklü uygulama veya kontrol ara (örn. YouTube, Discord, Spotify)..."
+                  placeholder="Herhangi bir uygulama ara (Spotify, Instagram, WhatsApp, Discord, Trendyol...)"
                   className="w-full bg-transparent text-xs outline-none"
                 />
               </div>
 
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                {categories.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setCategoryFilter(cat.id)}
+                    className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                      categoryFilter === cat.id
+                        ? "bg-blue-600 text-white"
+                        : isDark
+                          ? "bg-white/[0.04] text-zinc-400 hover:text-zinc-200"
+                          : "bg-slate-100 text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+
               <div className={`divide-y rounded-2xl border overflow-hidden ${isDark ? "divide-white/[0.07] border-white/[0.08] bg-white/[0.02]" : "divide-slate-200 border-slate-200 bg-white"}`}>
                 {mergedAppRows.length === 0 ? (
-                  <div className="p-6 text-center text-xs opacity-65">Eşleşen uygulama bulunamadı.</div>
+                  <div className="p-6 text-center text-xs space-y-2">
+                    <p className="opacity-70">Listede bulunamadı — doğrudan sesli veya yazıyla açmayı deneyebilirsiniz:</p>
+                    {appSearch.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onRunCommand(`${appSearch.trim()} aç`);
+                          onClose();
+                        }}
+                        className="min-h-[38px] px-4 rounded-xl bg-blue-600 text-white text-xs font-semibold"
+                      >
+                        &quot;{appSearch.trim()}&quot; Aç
+                      </button>
+                    )}
+                  </div>
                 ) : (
-                  mergedAppRows.map((item) => {
-                    const rule = appPermissions[item.key];
-                    const alwaysAllowed = rule?.status === "always_allow";
-                    return (
-                      <div key={item.key} className="px-3.5 py-2.5 flex items-center justify-between gap-2.5">
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold truncate">{item.label}</div>
-                          <div className={`text-[11px] truncate ${isDark ? "text-zinc-400" : "text-slate-500"}`}>
-                            {item.typeLabel} · {alwaysAllowed ? "Her zaman izinli" : rule?.status === "denied" ? "Engelli" : "İlk açılışta sor"}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = alwaysAllowed
-                                ? removeAppPermissionRule(item.key)
-                                : saveAppPermissionRule(item.key, item.label, "always_allow");
-                              onUpdatePermissions(next);
-                            }}
-                            className={`min-h-[36px] px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 transition-colors ${
-                              alwaysAllowed
-                                ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-400"
-                                : isDark
-                                  ? "bg-white/[0.04] border-white/[0.09] text-zinc-300 hover:bg-white/[0.08]"
-                                  : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
-                            }`}
-                          >
-                            {alwaysAllowed ? <Unlock size={12} /> : <Lock size={12} />}
-                            <span>{alwaysAllowed ? "İzinli" : "İzin Ver"}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onRunCommand(item.command);
-                              onClose();
-                            }}
-                            className="min-h-[36px] px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold"
-                          >
-                            Çalıştır
-                          </button>
+                  mergedAppRows.map((item) => (
+                    <div key={item.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold truncate">{item.label}</div>
+                        <div className={`text-[11px] truncate ${isDark ? "text-zinc-400" : "text-slate-500"}`}>
+                          {item.targetLabel} · &quot;Hey CNR {item.label} aç&quot;
                         </div>
                       </div>
-                    );
-                  })
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onRunCommand(item.command);
+                          onClose();
+                        }}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shrink-0"
+                      >
+                        Aç
+                      </button>
+                    </div>
+                  ))
                 )}
               </div>
             </div>
@@ -471,12 +540,11 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
 
           {activeTab === "background" && (
             <div className="space-y-4">
-              {/* Keep-Alive & Wake Lock */}
               <div className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${isDark ? "bg-white/[0.03] border-white/[0.08]" : "bg-slate-50/80 border-slate-200"}`}>
                 <div>
                   <p className="text-sm font-semibold">Ekran Kilit &amp; Arka Plan Canlı Tutma (Wake Lock)</p>
                   <p className={`text-xs mt-0.5 leading-relaxed ${isDark ? "text-zinc-400" : "text-slate-600"}`}>
-                    Aktifken cihaz uyku moduna geçse bile CNR arka planda aktif kalır, kilit ekranı medya kontrolü ekler ve biten işleri bildirir.
+                    Aktifken cihaz uyku moduna geçse bile CNR arka planda aktif kalır ve kilit ekranı medya kontrolü sunar.
                     {" · "}
                     <span className="font-semibold text-blue-400 tabular-nums">
                       {wakeLockActive ? "Wake Lock Aktif" : keepAliveEnabled ? "Arka Plan Modu Açık" : "Standart"}
@@ -496,20 +564,14 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
                 </button>
               </div>
 
-              {/* PWA Install Widget */}
               <div className={`p-4 rounded-2xl border space-y-2.5 ${isDark ? "bg-white/[0.03] border-white/[0.08]" : "bg-slate-50/80 border-slate-200"}`}>
                 <p className="text-sm font-semibold">Cihaza Bağımsız Uygulama (PWA) Kurulumu</p>
                 <p className={`text-xs leading-relaxed ${isDark ? "text-zinc-400" : "text-slate-600"}`}>
-                  CNR&apos;ı tarayıcıdan ayırıp doğrudan uygulama olarak kurduğunuzda bildirimler, çevrimdışı önbellek ve arka plan servisi çok daha güvenilir çalışır.
+                  CNR&apos;ı cihaza uygulama olarak kurduğunuzda bildirimler, çevrimdışı erişim ve Android uygulama izinleri sistem ayarlarında görünür.
                 </p>
-                <PWAInstallButton
-                  theme={theme}
-                  language={language}
-                  onFallbackGuide={onShowInstallGuide}
-                />
+                <PWAInstallButton theme={theme} language={language} />
               </div>
 
-              {/* Enqueue New Background Job */}
               <div className={`p-4 rounded-2xl border space-y-2.5 ${isDark ? "bg-white/[0.03] border-white/[0.08]" : "bg-slate-50/80 border-slate-200"}`}>
                 <div className="flex items-center justify-between">
                   <p className="text-sm font-semibold">Sunucu Destekli Arka Plan Görev Kuyruğu</p>
@@ -523,15 +585,12 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
                     </button>
                   )}
                 </div>
-                <p className={`text-xs ${isDark ? "text-zinc-400" : "text-slate-600"}`}>
-                  Buradan başlattığınız görevler tarayıcıyı küçültseniz bile sunucuda tamamlanır ve size bildirim gönderir.
-                </p>
                 <div className="flex gap-2">
                   <input
                     type="text"
                     value={newBgPrompt}
                     onChange={(e) => setNewBgPrompt(e.target.value)}
-                    placeholder="Arka planda araştırılacak veya hazırlanacak görevi yazın..."
+                    placeholder="Arka planda tamamlanacak görevi yazın..."
                     className={`flex-1 min-h-[44px] px-3 rounded-xl border text-xs outline-none ${isDark ? "bg-black/25 border-white/[0.09] text-white" : "bg-white border-slate-200 text-slate-900"}`}
                   />
                   <button
@@ -687,14 +746,13 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
                 </div>
               </div>
 
-              {/* Android Companion */}
               <div className={`p-4 rounded-2xl border space-y-2.5 ${isDark ? "bg-white/[0.03] border-white/[0.08]" : "bg-slate-50/80 border-slate-200"}`}>
                 <div className="flex items-center gap-2 text-sm font-semibold">
                   <Smartphone size={16} className="text-emerald-400" />
                   <span>Android Derin Bağlantı &amp; Termux Köprüsü</span>
                 </div>
                 <p className={`text-xs leading-relaxed ${isDark ? "text-zinc-400" : "text-slate-600"}`}>
-                  YouTube, Spotify, WhatsApp ve Haritalar Android cihazınızda doğrudan derin bağlantı (<span className="font-mono">intent://</span>) ile açılır. Sistem ayarları, ses ve arka plan kilidi için Termux üzerinden Android köprüsünü çalıştırabilirsiniz.
+                  Cihazınızdaki 50+ uygulama doğrudan Android <span className="font-mono">intent://</span> bağlantısı ile açılır. Telefondaki tüm yüklü APK&apos;ları dinamik taramak ve tam sistem kontrolü için Android Termux köprüsünü çalıştırabilirsiniz.
                 </p>
                 <a
                   href={androidBridgeUrl}
